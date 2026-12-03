@@ -20,6 +20,7 @@ require_once( "classes/employeeData.php" );
 class GFEDF {
 
     const STATUS_OK = 'ok';
+    const EMPLOYEES_RESTRICTION = 'employees';
 
     protected $studentdata;
     protected $empdata;
@@ -39,6 +40,20 @@ class GFEDF {
      * @var bool
      */
     protected $requiresEmployeeAccess = false;
+
+    /**
+     * WordPress user ID whose college records are loaded. null until the first lookup.
+     *
+     * @var int|null
+     */
+    protected $externalDataUserId = null;
+
+    /**
+     * IDs of forms that any post restricts to employees. null until first needed.
+     *
+     * @var int[]|null
+     */
+    protected $employeeOnlyFormIds = null;
 
     /**
      * Dynamic population parameter names provided by this plugin.
@@ -227,6 +242,101 @@ class GFEDF {
     }
 
     /**
+     * Whether a shortcode restricts its form to employees.
+     *
+     * @param GFEDF_Shortcode $shortcode Parsed Gravity Forms shortcode.
+     * @return bool
+     */
+    protected function shortcode_restricts_to_employees( $shortcode ) {
+        $restrict_value = $shortcode->get_attribute_value( GFEDF_Config::get_restrict_attr() );
+
+        return ! empty( $restrict_value ) && strtolower( $restrict_value ) === self::EMPLOYEES_RESTRICTION;
+    }
+
+    /**
+     * Whether any post embeds this form in a shortcode that restricts it to employees.
+     *
+     * The restriction belongs to the form, not the current page: Gravity Forms accepts a
+     * submission for any form ID from any page URL, admin-ajax, or the REST API.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return bool
+     */
+    protected function form_requires_employee_access( $form ) {
+        $form_id = absint( rgar( $form, 'id' ) );
+
+        return in_array( $form_id, $this->get_employee_only_form_ids(), true );
+    }
+
+    /**
+     * IDs of every form that a post restricts to employees, loaded once per request.
+     *
+     * @return int[]
+     */
+    protected function get_employee_only_form_ids() {
+        if ( is_array( $this->employeeOnlyFormIds ) ) {
+            return $this->employeeOnlyFormIds;
+        }
+
+        $this->employeeOnlyFormIds = array();
+        foreach ( $this->get_posts_mentioning_employee_restriction() as $candidate_post ) {
+            $this->employeeOnlyFormIds = array_merge(
+                $this->employeeOnlyFormIds,
+                $this->find_employee_only_form_ids( $candidate_post->post_content )
+            );
+        }
+
+        return $this->employeeOnlyFormIds;
+    }
+
+    /**
+     * Posts of any status whose content may hold an employee restriction.
+     *
+     * @return array
+     */
+    protected function get_posts_mentioning_employee_restriction() {
+        $query_args = array(
+            'post_type'      => 'any',
+            'post_status'    => 'any',
+            'posts_per_page' => -1,
+            's'              => self::EMPLOYEES_RESTRICTION,
+        );
+        $posts = get_posts( $query_args );
+
+        // WP_Query search leaves out password-protected posts for logged-out visitors.
+        if ( ! is_user_logged_in() ) {
+            unset( $query_args['s'] );
+            $query_args['has_password'] = true;
+            $posts = array_merge( $posts, get_posts( $query_args ) );
+        }
+
+        return $posts;
+    }
+
+    /**
+     * Form IDs from Gravity Forms shortcodes in this content that restrict access to employees.
+     *
+     * @param string $content Post content.
+     * @return int[]
+     */
+    protected function find_employee_only_form_ids( $content ) {
+        $pattern = '/' . get_shortcode_regex( array( 'gravityform', 'gravityforms' ) ) . '/s';
+        if ( ! preg_match_all( $pattern, (string) $content, $matches ) ) {
+            return array();
+        }
+
+        $form_ids = array();
+        foreach ( $matches[3] as $attribute_string ) {
+            $shortcode = new GFEDF_Shortcode( $attribute_string );
+            if ( $this->shortcode_restricts_to_employees( $shortcode ) ) {
+                $form_ids[] = absint( $shortcode->get_attribute_value( 'id' ) );
+            }
+        }
+
+        return $form_ids;
+    }
+
+    /**
      * Whether post content embeds a Gravity Forms shortcode or block.
      *
      * @param string $content Post content.
@@ -341,21 +451,33 @@ class GFEDF {
     }
 
     /**
-     * Whether dependent forms should be blocked for the current request.
+     * Whether this form should be blocked for the current user.
      *
+     * Loads the current user's college records when the form needs them, so the decision
+     * never depends on whether an earlier hook already ran the lookup.
+     *
+     * @param array $form                     Gravity Forms form object.
+     * @param bool  $requires_employee_access Whether only employees may use this form.
      * @return bool
      */
-    protected function should_block_external_data_form() {
-        // Fail closed: employee-only pages require a confirmed employee match.
-        if ( $this->requiresEmployeeAccess ) {
-            $is_employee = $this->empdata && $this->empdata->is_employee();
-            if ( ! $is_employee ) {
-                return true;
-            }
+    protected function should_block_external_data_form( $form, $requires_employee_access ) {
+        if ( ! $requires_employee_access && ! $this->form_uses_external_data_fields( $form ) ) {
+            return false;
         }
 
-        return $this->externalDataStatus === DataApi::STATUS_NOT_FOUND
-            || $this->externalDataStatus === DataApi::STATUS_UNAVAILABLE;
+        // Fail closed: without a signed-in user there is no college record to match.
+        if ( ! is_user_logged_in() ) {
+            return true;
+        }
+
+        $this->load_external_data_for_current_user();
+
+        if ( $requires_employee_access ) {
+            $is_employee = $this->empdata && $this->empdata->is_employee();
+            return ! $is_employee;
+        }
+
+        return $this->externalDataStatus !== self::STATUS_OK;
     }
 
     /**
@@ -366,11 +488,13 @@ class GFEDF {
      * @return string
      */
     function maybe_block_form_display( $form_string, $form ) {
-        if ( ! $this->should_block_external_data_form() ) {
+        // Logged-out visitors still see forms on pages that are not employee-only, so the form's
+        // login prompt can show. maybe_block_form_submission() still refuses their submissions.
+        if ( ! is_user_logged_in() && ! $this->requiresEmployeeAccess ) {
             return $form_string;
         }
 
-        if ( ! $this->requiresEmployeeAccess && ! $this->form_uses_external_data_fields( $form ) ) {
+        if ( ! $this->should_block_external_data_form( $form, $this->requiresEmployeeAccess ) ) {
             return $form_string;
         }
 
@@ -392,11 +516,8 @@ class GFEDF {
     function maybe_block_form_submission( $validation_result ) {
         $form = $validation_result['form'];
 
-        if ( ! $this->should_block_external_data_form() ) {
-            return $validation_result;
-        }
-
-        if ( ! $this->requiresEmployeeAccess && ! $this->form_uses_external_data_fields( $form ) ) {
+        $requires_employee_access = $this->requiresEmployeeAccess || $this->form_requires_employee_access( $form );
+        if ( ! $this->should_block_external_data_form( $form, $requires_employee_access ) ) {
             return $validation_result;
         }
 
@@ -429,6 +550,43 @@ class GFEDF {
         return $hosts;
     }
 
+    /**
+     * Look up the signed-in user's student and employee records once per user per request.
+     *
+     * The records are tied to the user ID they were loaded for, so if the current user
+     * changes, the next call loads that user's records instead of reusing the old ones.
+     */
+    protected function load_external_data_for_current_user() {
+        $current_user = wp_get_current_user();
+        $user_id = (int) $current_user->ID;
+        if ( $this->externalDataUserId === $user_id ) {
+            return;
+        }
+
+        $this->externalDataUserId = $user_id;
+        $username = $current_user->user_login;
+        //$username = 'student.test@bellevuecollege.edu'; // DEBUGGING ONLY -- TEST ACCOUNT USERNAME
+        $student_only_domain = '@my.bellevuecollege.edu';
+        $is_student_only_account = substr_compare(
+            $username,
+            $student_only_domain,
+            -strlen( $student_only_domain ),
+            strlen( $student_only_domain ),
+            true
+        ) === 0;
+
+        // Always query students first; my.bellevuecollege.edu accounts are student-only.
+        $this->studentdata = new StudentData( $username );
+
+        $this->empdata = null;
+        if ( ! $is_student_only_account ) {
+            $this->empdata = new EmployeeData( $username );
+        }
+
+        $this->externalDataStatus = $this->aggregate_external_data_status();
+        debug_log( "GFEDF :: aggregated external data status: " . $this->externalDataStatus );
+    }
+
     /*******
     * Check if user authenticated, then gather data for user.
     * Also checks if 'allow' is set to restrict type of user and redirects as necessary
@@ -451,9 +609,7 @@ class GFEDF {
 
         $this->shortcode->get_shortcode_from_content( $content );
 
-        $restrict_attr = GFEDF_Config::get_restrict_attr();
-        $restrict_value = $this->shortcode->get_attribute_value( $restrict_attr );
-        $this->requiresEmployeeAccess = ( ! empty( $restrict_value ) && strtolower( $restrict_value ) === 'employees' );
+        $this->requiresEmployeeAccess = $this->shortcode_restricts_to_employees( $this->shortcode );
 
         if ( ! is_user_logged_in() ) {
             return;
@@ -464,29 +620,8 @@ class GFEDF {
             return;
         }
 
-        $current_user = wp_get_current_user();
-        $username = $current_user->user_login;
-        //$username = 'student.test@bellevuecollege.edu'; // DEBUGGING ONLY -- TEST ACCOUNT USERNAME
-        $student_only_domain = '@my.bellevuecollege.edu';
-        $is_student_only_account = substr_compare(
-            $username,
-            $student_only_domain,
-            -strlen( $student_only_domain ),
-            strlen( $student_only_domain ),
-            true
-        ) === 0;
-
-        // Always query students first; my.bellevuecollege.edu accounts are student-only.
-        $this->studentdata = new StudentData( $username );
-
-        $isEmp = false;
-        if ( ! $is_student_only_account ) {
-            $this->empdata = new EmployeeData( $username );
-            $isEmp = $this->empdata->is_employee();
-        }
-
-        $this->externalDataStatus = $this->aggregate_external_data_status();
-        debug_log( "GFEDF :: aggregated external data status: " . $this->externalDataStatus );
+        $this->load_external_data_for_current_user();
+        $isEmp = $this->empdata && $this->empdata->is_employee();
 
         /*
          * Limited access for employees based on shortcode attribute.
