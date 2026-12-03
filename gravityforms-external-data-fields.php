@@ -75,6 +75,7 @@ class GFEDF {
 
         add_filter( 'gform_get_form_filter', array( $this, 'maybe_block_form_display' ), 10, 2 );
         add_filter( 'gform_validation', array( $this, 'maybe_block_form_submission' ) );
+        add_action( 'gform_pre_submission', array( $this, 'enforce_external_data_values' ) );
         add_filter( 'allowed_redirect_hosts', array( $this, 'allow_bellevue_redirect_host' ), 10, 2 );
 
         //shortcode filters
@@ -201,14 +202,25 @@ class GFEDF {
      * @return bool
      */
     protected function form_uses_external_data_fields( $form ) {
+        return ! empty( $this->get_external_data_inputs( $form ) );
+    }
+
+    /**
+     * Inputs that use plugin external-data population parameters.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return array Input ID => population parameter name.
+     */
+    protected function get_external_data_inputs( $form ) {
+        $external_inputs = array();
         $fields = rgar( $form, 'fields' );
         if ( empty( $fields ) || ! is_array( $fields ) ) {
-            return false;
+            return $external_inputs;
         }
 
         foreach ( $fields as $field ) {
             if ( ! empty( $field->inputName ) && in_array( $field->inputName, $this->externalDataParameters, true ) ) {
-                return true;
+                $external_inputs[ (string) $field->id ] = $field->inputName;
             }
 
             if ( empty( $field->inputs ) || ! is_array( $field->inputs ) ) {
@@ -218,12 +230,12 @@ class GFEDF {
             foreach ( $field->inputs as $input ) {
                 $input_name = rgar( $input, 'name' );
                 if ( ! empty( $input_name ) && in_array( $input_name, $this->externalDataParameters, true ) ) {
-                    return true;
+                    $external_inputs[ (string) rgar( $input, 'id' ) ] = $input_name;
                 }
             }
         }
 
-        return false;
+        return $external_inputs;
     }
 
     /**
@@ -416,6 +428,34 @@ class GFEDF {
     }
 
     /**
+     * Replace posted external-data inputs with the signed-in user's Data API values.
+     *
+     * Browsers can change any input, including hidden ones, so the saved entry
+     * and notifications must only use the server-side record.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return void
+     */
+    function enforce_external_data_values( $form ) {
+        $external_inputs = $this->get_external_data_inputs( $form );
+        if ( empty( $external_inputs ) ) {
+            return;
+        }
+
+        // Gravity Forms submits on 'wp' priority 9, or admin_init for AJAX, before after_auth_action runs.
+        $this->load_external_data();
+
+        foreach ( $external_inputs as $input_id => $parameter ) {
+            $populate_method = 'populate_' . $parameter;
+            $server_value = (string) $this->$populate_method( '' );
+            $post_key = 'input_' . str_replace( '.', '_', $input_id );
+
+            // WordPress slashes request data and Gravity Forms unslashes it when reading.
+            $_POST[ $post_key ] = addslashes( $server_value );
+        }
+    }
+
+    /**
      * Allow bellevuecollege.edu and its subdomains for wp_safe_redirect.
      *
      * @param string[] $hosts Allowed hosts.
@@ -427,6 +467,42 @@ class GFEDF {
             $hosts[] = $host;
         }
         return $hosts;
+    }
+
+    /**
+     * Look up the signed-in user's student and employee records once per request.
+     *
+     * Form display and submission both read from this lookup, so the values
+     * saved on an entry are the same ones shown to the user.
+     *
+     * @return void
+     */
+    protected function load_external_data() {
+        if ( $this->externalDataStatus !== null || ! is_user_logged_in() ) {
+            return;
+        }
+
+        $current_user = wp_get_current_user();
+        $username = $current_user->user_login;
+        //$username = 'student.test@bellevuecollege.edu'; // DEBUGGING ONLY -- TEST ACCOUNT USERNAME
+        $student_only_domain = '@my.bellevuecollege.edu';
+        $is_student_only_account = substr_compare(
+            $username,
+            $student_only_domain,
+            -strlen( $student_only_domain ),
+            strlen( $student_only_domain ),
+            true
+        ) === 0;
+
+        // Always query students first; my.bellevuecollege.edu accounts are student-only.
+        $this->studentdata = new StudentData( $username );
+
+        if ( ! $is_student_only_account ) {
+            $this->empdata = new EmployeeData( $username );
+        }
+
+        $this->externalDataStatus = $this->aggregate_external_data_status();
+        debug_log( "GFEDF :: aggregated external data status: " . $this->externalDataStatus );
     }
 
     /*******
@@ -464,29 +540,8 @@ class GFEDF {
             return;
         }
 
-        $current_user = wp_get_current_user();
-        $username = $current_user->user_login;
-        //$username = 'student.test@bellevuecollege.edu'; // DEBUGGING ONLY -- TEST ACCOUNT USERNAME
-        $student_only_domain = '@my.bellevuecollege.edu';
-        $is_student_only_account = substr_compare(
-            $username,
-            $student_only_domain,
-            -strlen( $student_only_domain ),
-            strlen( $student_only_domain ),
-            true
-        ) === 0;
-
-        // Always query students first; my.bellevuecollege.edu accounts are student-only.
-        $this->studentdata = new StudentData( $username );
-
-        $isEmp = false;
-        if ( ! $is_student_only_account ) {
-            $this->empdata = new EmployeeData( $username );
-            $isEmp = $this->empdata->is_employee();
-        }
-
-        $this->externalDataStatus = $this->aggregate_external_data_status();
-        debug_log( "GFEDF :: aggregated external data status: " . $this->externalDataStatus );
+        $this->load_external_data();
+        $isEmp = $this->empdata && $this->empdata->is_employee();
 
         /*
          * Limited access for employees based on shortcode attribute.
