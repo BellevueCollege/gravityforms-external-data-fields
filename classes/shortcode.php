@@ -4,63 +4,72 @@ defined( 'ABSPATH' ) || exit;
 require_once( "utilities.php" );
 
 /**
-    * This class provides a simple wrapper for the standard gravity forms 
-    * shortcode string
+    * Reads the Gravity Forms shortcodes embedded in post content.
+    *
+    * Attributes are parsed with the WordPress shortcode API so they match
+    * the values WordPress passes to Gravity Forms when the page renders.
 */
 class GFEDF_Shortcode {
-    protected $shortcode_str = '';   // the shortcode attribute string retrieved from content
     protected $shortcode_names = array('gravityform', 'gravityforms');  //valid gravity forms shortcode names
 
     /**
-    * @param      $_shortcode_str
+    * Attribute arrays for every Gravity Forms shortcode found in the content, in content order.
+    *
+    * @var array[]
     */
-    function __construct( $_shortcode_str = null ) {
-        $this->shortcode_str = $_shortcode_str ?? '';
+    protected $shortcodes = array();
+
+    /**
+    * Find every Gravity Forms shortcode in the given post/page content
+    * @param string $_content
+    * @return void
+    */
+    function get_shortcodes_from_content( $_content ) {
+        $this->shortcodes = array();
+        $this->collect_shortcodes( (string) $_content );
     }
 
     /**
-    * Looks for the given attribute in the shortcode string and returns the value
-    * @param $_attribute
-    * @return string
+    * @return array[] Attributes of each Gravity Forms shortcode found in the content.
     */
-    function get_attribute_value( $_attribute ) {
-        
-        if ( !isset( $_attribute ) || empty( $_attribute ) )
-            return null;
-        else {
-            $regex = '/' . preg_quote( $_attribute, '/' ) . '\s*=\s*"\s*(\S*)\s*"/i';
+    function get_shortcodes() {
+        return $this->shortcodes;
+    }
 
-            preg_match( $regex, $this->shortcode_str, $matches );
-            if ( isset( $matches[1] ) )
-                return $matches[1];
-            else
-                return null;
+    /**
+    * Form ID a shortcode displays, or 0 when the form is named by title.
+    *
+    * Gravity Forms uses id, falls back to name, and looks up non-numeric values by form title.
+    * @param array $_attributes Parsed shortcode attributes.
+    * @return int
+    */
+    function get_form_id( $_attributes ) {
+        $form_reference = ! empty( $_attributes['id'] ) ? $_attributes['id'] : '';
+        if ( $form_reference === '' && ! empty( $_attributes['name'] ) ) {
+            $form_reference = $_attributes['name'];
         }
+
+        return is_numeric( $form_reference ) ? absint( $form_reference ) : 0;
     }
 
     /**
-    * Get the shortcode attribute string given post/page content
-    * @param $_content
+    * @param string $_content
+    * @return void
     */
-    function get_shortcode_from_content( $_content ){
-        // get standard regex pattern for shortcodes
-        $pattern = get_shortcode_regex();
-        $matches = array();
+    protected function collect_shortcodes( $_content ) {
+        // Matching only Gravity Forms tags also finds forms nested inside other shortcodes.
+        $pattern = get_shortcode_regex( $this->shortcode_names );
+        if ( ! preg_match_all( '/' . $pattern . '/', $_content, $matches, PREG_SET_ORDER ) ) {
+            return;
+        }
 
-        // if we don't already have an array of shortcodes create one
-        $codes = is_array( $this->shortcode_names ) ? $this->shortcode_names : array( $this->shortcode_names );
+        foreach ( $matches as $match ) {
+            $attributes = shortcode_parse_atts( $match[3] );
+            // Before WordPress 6.5, shortcode_parse_atts() returns a string when it cannot parse the text.
+            $this->shortcodes[] = is_array( $attributes ) ? $attributes : array();
 
-        // check content for each valid
-        foreach ( $codes as $code ) {
-            $has_shortcode = preg_match_all( '/' . $pattern . '/s', $_content, $matches ) &&     array_key_exists( 2, $matches ) && in_array( $code, $matches[2] );
-            if ( $has_shortcode ) {
-
-                if ( !empty( $matches ) ) {
-                    $attributes = $matches[3];
-                    $this->shortcode_str = $attributes[0];
-
-                    //var_dump($attributes[0]);
-                }
+            if ( ! empty( $match[5] ) ) {
+                $this->collect_shortcodes( $match[5] );
             }
         }
     }

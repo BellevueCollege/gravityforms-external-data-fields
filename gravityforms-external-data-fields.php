@@ -34,11 +34,26 @@ class GFEDF {
     protected $externalDataStatus = null;
 
     /**
-     * Whether the current page shortcode restricts access to employees.
+     * Whether any Gravity Forms shortcode on the current page restricts access to employees.
      *
      * @var bool
      */
     protected $requiresEmployeeAccess = false;
+
+    /**
+     * IDs of forms whose shortcode on the current page restricts access to employees.
+     *
+     * @var int[]
+     */
+    protected $employeeOnlyFormIds = array();
+
+    /**
+     * Whether an employee-only shortcode names its form by title instead of ID.
+     * The form cannot be matched by ID, so every form on the page is restricted.
+     *
+     * @var bool
+     */
+    protected $restrictsEveryForm = false;
 
     /**
      * Dynamic population parameter names provided by this plugin.
@@ -263,22 +278,22 @@ class GFEDF {
     }
 
     /**
-     * Resolve the embedded Gravity Forms form ID from shortcode or block.
+     * Resolve the embedded Gravity Forms form IDs from shortcodes and block.
      *
      * @param string $content Post content.
-     * @return int
+     * @return int[]
      */
-    protected function get_embedded_form_id( $content ) {
-        $form_id = $this->shortcode->get_attribute_value( 'id' );
-        if ( ! empty( $form_id ) ) {
-            return absint( $form_id );
+    protected function get_embedded_form_ids( $content ) {
+        $form_ids = array();
+        foreach ( $this->shortcode->get_shortcodes() as $attributes ) {
+            $form_ids[] = $this->shortcode->get_form_id( $attributes );
         }
 
-        if ( ! has_block( 'gravityforms/form', $content ) ) {
-            return 0;
+        if ( has_block( 'gravityforms/form', $content ) ) {
+            $form_ids[] = $this->find_gravity_forms_block_form_id( parse_blocks( $content ) );
         }
 
-        return $this->find_gravity_forms_block_form_id( parse_blocks( $content ) );
+        return array_unique( array_filter( $form_ids ) );
     }
 
     /**
@@ -292,17 +307,18 @@ class GFEDF {
             return true;
         }
 
-        $form_id = $this->get_embedded_form_id( $content );
-        if ( empty( $form_id ) || ! class_exists( 'GFAPI' ) ) {
+        if ( ! class_exists( 'GFAPI' ) ) {
             return false;
         }
 
-        $form = GFAPI::get_form( $form_id );
-        if ( empty( $form ) || is_wp_error( $form ) ) {
-            return false;
+        foreach ( $this->get_embedded_form_ids( $content ) as $form_id ) {
+            $form = GFAPI::get_form( $form_id );
+            if ( ! empty( $form ) && ! is_wp_error( $form ) && $this->form_uses_external_data_fields( $form ) ) {
+                return true;
+            }
         }
 
-        return $this->form_uses_external_data_fields( $form );
+        return false;
     }
 
     /**
@@ -341,13 +357,29 @@ class GFEDF {
     }
 
     /**
-     * Whether dependent forms should be blocked for the current request.
+     * Whether the page restricts this form to employees.
      *
+     * @param array $form Gravity Forms form object.
      * @return bool
      */
-    protected function should_block_external_data_form() {
-        // Fail closed: employee-only pages require a confirmed employee match.
-        if ( $this->requiresEmployeeAccess ) {
+    protected function form_requires_employee_access( $form ) {
+        if ( $this->restrictsEveryForm ) {
+            return true;
+        }
+
+        $form_id = absint( rgar( $form, 'id' ) );
+        return in_array( $form_id, $this->employeeOnlyFormIds, true );
+    }
+
+    /**
+     * Whether this form should be blocked for the current request.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return bool
+     */
+    protected function should_block_external_data_form( $form ) {
+        // Fail closed: employee-only forms require a confirmed employee match.
+        if ( $this->form_requires_employee_access( $form ) ) {
             $is_employee = $this->empdata && $this->empdata->is_employee();
             if ( ! $is_employee ) {
                 return true;
@@ -366,11 +398,11 @@ class GFEDF {
      * @return string
      */
     function maybe_block_form_display( $form_string, $form ) {
-        if ( ! $this->should_block_external_data_form() ) {
+        if ( ! $this->should_block_external_data_form( $form ) ) {
             return $form_string;
         }
 
-        if ( ! $this->requiresEmployeeAccess && ! $this->form_uses_external_data_fields( $form ) ) {
+        if ( ! $this->form_requires_employee_access( $form ) && ! $this->form_uses_external_data_fields( $form ) ) {
             return $form_string;
         }
 
@@ -392,11 +424,11 @@ class GFEDF {
     function maybe_block_form_submission( $validation_result ) {
         $form = $validation_result['form'];
 
-        if ( ! $this->should_block_external_data_form() ) {
+        if ( ! $this->should_block_external_data_form( $form ) ) {
             return $validation_result;
         }
 
-        if ( ! $this->requiresEmployeeAccess && ! $this->form_uses_external_data_fields( $form ) ) {
+        if ( ! $this->form_requires_employee_access( $form ) && ! $this->form_uses_external_data_fields( $form ) ) {
             return $validation_result;
         }
 
@@ -429,6 +461,62 @@ class GFEDF {
         return $hosts;
     }
 
+    /**
+     * Gravity Forms shortcodes on the current page whose allow attribute is employees.
+     *
+     * @return array[] Parsed attributes of each employee-only shortcode.
+     */
+    protected function get_employee_only_shortcodes() {
+        $restrict_attr = strtolower( GFEDF_Config::get_restrict_attr() );
+        $employee_only_shortcodes = array();
+
+        foreach ( $this->shortcode->get_shortcodes() as $attributes ) {
+            $restrict_value = isset( $attributes[ $restrict_attr ] ) ? $attributes[ $restrict_attr ] : '';
+            if ( strtolower( trim( $restrict_value ) ) === 'employees' ) {
+                $employee_only_shortcodes[] = $attributes;
+            }
+        }
+
+        return $employee_only_shortcodes;
+    }
+
+    /**
+     * Remember which forms on the current page are limited to employees.
+     *
+     * @param array[] $employee_only_shortcodes Parsed attributes of each employee-only shortcode.
+     * @return void
+     */
+    protected function record_employee_only_forms( $employee_only_shortcodes ) {
+        $this->requiresEmployeeAccess = ! empty( $employee_only_shortcodes );
+
+        foreach ( $employee_only_shortcodes as $attributes ) {
+            $form_id = $this->shortcode->get_form_id( $attributes );
+            if ( $form_id ) {
+                $this->employeeOnlyFormIds[] = $form_id;
+            } else {
+                $this->restrictsEveryForm = true;
+            }
+        }
+    }
+
+    /**
+     * Redirect URL for a visitor who fails the employee restriction.
+     *
+     * @param array[] $employee_only_shortcodes Parsed attributes of each employee-only shortcode.
+     * @return string First shortcode redirect URL, or the configured default.
+     */
+    protected function get_failure_redirect_url( $employee_only_shortcodes ) {
+        $redirect_attr = strtolower( GFEDF_Config::get_restrict_fail_redirect_attr() );
+
+        foreach ( $employee_only_shortcodes as $attributes ) {
+            if ( ! empty( $attributes[ $redirect_attr ] ) ) {
+                return trim( $attributes[ $redirect_attr ] );
+            }
+        }
+
+        return GFEDF_Config::get_default_redirect_url();
+    }
+
     /*******
     * Check if user authenticated, then gather data for user.
     * Also checks if 'allow' is set to restrict type of user and redirects as necessary
@@ -449,11 +537,10 @@ class GFEDF {
             return;
         }
 
-        $this->shortcode->get_shortcode_from_content( $content );
+        $this->shortcode->get_shortcodes_from_content( $content );
 
-        $restrict_attr = GFEDF_Config::get_restrict_attr();
-        $restrict_value = $this->shortcode->get_attribute_value( $restrict_attr );
-        $this->requiresEmployeeAccess = ( ! empty( $restrict_value ) && strtolower( $restrict_value ) === 'employees' );
+        $employee_only_shortcodes = $this->get_employee_only_shortcodes();
+        $this->record_employee_only_forms( $employee_only_shortcodes );
 
         if ( ! is_user_logged_in() ) {
             return;
@@ -495,10 +582,7 @@ class GFEDF {
          */
         if ( $this->requiresEmployeeAccess && ! $isEmp
             && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
-            $redirect_url = $this->shortcode->get_attribute_value( GFEDF_Config::get_restrict_fail_redirect_attr() );
-            if ( empty( $redirect_url ) ) {
-                $redirect_url = GFEDF_Config::get_default_redirect_url();
-            }
+            $redirect_url = $this->get_failure_redirect_url( $employee_only_shortcodes );
             if ( ! empty( $redirect_url ) ) {
                 wp_safe_redirect( $redirect_url );
                 exit;
