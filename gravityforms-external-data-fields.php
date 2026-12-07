@@ -103,6 +103,7 @@ class GFEDF {
 
         add_filter( 'gform_get_form_filter', array( $this, 'maybe_block_form_display' ), 10, 2 );
         add_filter( 'gform_validation', array( $this, 'maybe_block_form_submission' ) );
+        add_action( 'gform_after_submission', array( $this, 'maybe_add_college_record_entry_notes' ), 10, 2 );
         add_filter( 'allowed_redirect_hosts', array( $this, 'allow_bellevue_redirect_host' ), 10, 2 );
 
         //shortcode filters
@@ -229,14 +230,25 @@ class GFEDF {
      * @return bool
      */
     protected function form_uses_external_data_fields( $form ) {
+        return ! empty( $this->get_external_data_inputs( $form ) );
+    }
+
+    /**
+     * Map of Gravity Forms input IDs to this plugin's population parameter names.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return array<string, string> Input ID => parameter name (for example bc_sid).
+     */
+    protected function get_external_data_inputs( $form ) {
+        $external_inputs = array();
         $fields = rgar( $form, 'fields' );
         if ( empty( $fields ) || ! is_array( $fields ) ) {
-            return false;
+            return $external_inputs;
         }
 
         foreach ( $fields as $field ) {
             if ( ! empty( $field->inputName ) && in_array( $field->inputName, $this->externalDataParameters, true ) ) {
-                return true;
+                $external_inputs[ (string) $field->id ] = $field->inputName;
             }
 
             if ( empty( $field->inputs ) || ! is_array( $field->inputs ) ) {
@@ -246,12 +258,12 @@ class GFEDF {
             foreach ( $field->inputs as $input ) {
                 $input_name = rgar( $input, 'name' );
                 if ( ! empty( $input_name ) && in_array( $input_name, $this->externalDataParameters, true ) ) {
-                    return true;
+                    $external_inputs[ (string) rgar( $input, 'id' ) ] = $input_name;
                 }
             }
         }
 
-        return false;
+        return $external_inputs;
     }
 
     /**
@@ -493,6 +505,88 @@ class GFEDF {
             $hosts[] = $host;
         }
         return $hosts;
+    }
+
+    /**
+     * Add entry notes with the college record and SID/email mismatches after submit.
+     *
+     * Prefills stay editable; staff use the notes to compare posted values to the API record.
+     *
+     * @param array $entry Gravity Forms entry.
+     * @param array $form  Gravity Forms form object.
+     * @return void
+     */
+    function maybe_add_college_record_entry_notes( $entry, $form ) {
+        if ( ! class_exists( 'GFAPI' ) || ! method_exists( 'GFAPI', 'add_note' ) ) {
+            return;
+        }
+
+        $external_inputs = $this->get_external_data_inputs( $form );
+        if ( empty( $external_inputs ) ) {
+            return;
+        }
+
+        if ( ! is_user_logged_in() ) {
+            return;
+        }
+
+        $this->load_external_data_for_current_user();
+        if ( $this->externalDataStatus !== self::STATUS_OK ) {
+            return;
+        }
+
+        $entry_id = absint( rgar( $entry, 'id' ) );
+        if ( empty( $entry_id ) ) {
+            return;
+        }
+
+        $college_sid = (string) $this->populate_bc_sid( '' );
+        $college_email = (string) $this->populate_bc_email( '' );
+        $college_first_name = (string) $this->populate_bc_first_name( '' );
+        $college_last_name = (string) $this->populate_bc_last_name( '' );
+        $college_dayphone = (string) $this->populate_bc_dayphone( '' );
+        $college_evephone = (string) $this->populate_bc_evephone( '' );
+
+        $snapshot = sprintf(
+            "College record on file for signed-in user:\nSID: %s\nName: %s %s\nEmail: %s\nDay phone: %s\nEvening phone: %s",
+            $college_sid,
+            $college_first_name,
+            $college_last_name,
+            $college_email,
+            $college_dayphone,
+            $college_evephone
+        );
+
+        GFAPI::add_note( $entry_id, 0, 'GFEDF', $snapshot, 'gfedf', 'info' );
+
+        $mismatches = array();
+        foreach ( $external_inputs as $input_id => $parameter ) {
+            if ( $parameter !== 'bc_sid' && $parameter !== 'bc_email' ) {
+                continue;
+            }
+
+            $posted_value = trim( (string) rgar( $entry, $input_id ) );
+            $college_value = $parameter === 'bc_sid' ? $college_sid : $college_email;
+
+            if ( strcasecmp( $posted_value, trim( $college_value ) ) === 0 ) {
+                continue;
+            }
+
+            $label = $parameter === 'bc_sid' ? 'SID' : 'Email';
+            $mismatches[] = sprintf(
+                "%s posted as \"%s\" but college record has \"%s\".",
+                $label,
+                $posted_value,
+                $college_value
+            );
+        }
+
+        if ( empty( $mismatches ) ) {
+            return;
+        }
+
+        $mismatch_note = "Posted identity fields differ from the college record:\n" . implode( "\n", $mismatches );
+        GFAPI::add_note( $entry_id, 0, 'GFEDF', $mismatch_note, 'gfedf', 'warning' );
     }
 
     /**
