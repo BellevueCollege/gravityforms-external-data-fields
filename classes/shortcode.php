@@ -1,7 +1,7 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-require_once( "utilities.php" );
+require_once( __DIR__ . '/utilities.php' );
 
 /**
  * Reads the Gravity Forms shortcodes embedded in post content.

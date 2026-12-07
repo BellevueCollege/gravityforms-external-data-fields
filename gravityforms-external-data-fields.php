@@ -12,9 +12,9 @@ GitHub Plugin URI: bellevuecollege/gravityforms-external-data-fields
 defined ( 'ABSPATH' ) OR exit;
 
 require_once( plugin_dir_path( __FILE__ ) . 'classes/config.php' );
-require_once( "classes/shortcode.php" );
-require_once( "classes/studentData.php" );
-require_once( "classes/employeeData.php" );
+require_once( plugin_dir_path( __FILE__ ) . 'classes/shortcode.php' );
+require_once( plugin_dir_path( __FILE__ ) . 'classes/studentData.php' );
+require_once( plugin_dir_path( __FILE__ ) . 'classes/employeeData.php' );
 //error_reporting ( E_ALL ^ E_NOTICE ); // Report all errors except E_NOTICE
 
 class GFEDF {

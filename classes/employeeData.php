@@ -1,8 +1,8 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-require_once( "dataApi.php" );
-require_once( "utilities.php" );
+require_once( __DIR__ . '/dataApi.php' );
+require_once( __DIR__ . '/utilities.php' );
 
 class EmployeeData {
 	//private $employeeSSN   = "";
