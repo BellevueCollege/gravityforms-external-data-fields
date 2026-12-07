@@ -1,15 +1,15 @@
-# Starter pipeline
-# Start with a minimal pipeline that you can customize to build and deploy your code.
-# Add steps that build, run tests, deploy, and more:
-# https://aka.ms/yaml
-
 trigger:
   branches:
     include:
       - trunk
+  tags:
+    include:
+      - 'v*'
   paths:
     exclude:
       - azure-pipelines.yml
+      - azure-pipelines-release.yml
+
 pr:
   branches:
     include:
@@ -17,9 +17,28 @@ pr:
       - release-v*
       - hotfix-v*
 
-steps:
-- task: PublishPipelineArtifact@1
-  inputs:
-    targetPath: '$(Pipeline.Workspace)'
-    artifact: 'bc-gravity-forms-external-data-fields'
-    publishLocation: 'pipeline'
+resources:
+  repositories:
+    - repository: templates
+      type: github
+      name: BellevueCollege/bc-wordpress-devops-templates
+      endpoint: github-service-connection
+
+extends:
+  template: templates/ci/plugin-ci.yml@templates
+  parameters:
+
+    pluginName: 'gravityforms-external-data-fields'
+
+    runComposer: false
+    runNpm: false
+    buildSteps: []
+
+    # onprem-forms-test is not provisioned yet — uncomment when available.
+    testEnvironments: []
+    # - name: FormsTest
+    #   displayName: 'On Site: Forms Test'
+    #   environment: onprem-forms-test
+    #   sshServiceConnection: 'REPLACE — SSH connection name'
+    #   variableGroup: onprem-forms-test
+    #   agentPool: Default
