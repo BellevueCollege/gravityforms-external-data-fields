@@ -13,6 +13,7 @@ defined ( 'ABSPATH' ) OR exit;
 
 require_once( plugin_dir_path( __FILE__ ) . 'classes/config.php' );
 require_once( plugin_dir_path( __FILE__ ) . 'classes/shortcode.php' );
+require_once( plugin_dir_path( __FILE__ ) . 'classes/legacyShortcodeEmployeeRestriction.php' );
 require_once( plugin_dir_path( __FILE__ ) . 'classes/studentData.php' );
 require_once( plugin_dir_path( __FILE__ ) . 'classes/employeeData.php' );
 //error_reporting ( E_ALL ^ E_NOTICE ); // Report all errors except E_NOTICE
@@ -26,6 +27,13 @@ class GFEDF {
     protected $shortcode;
 
     /**
+     * Temporary shortcode-based employee restriction (see README future to-do).
+     *
+     * @var GFEDF_Legacy_Shortcode_Employee_Restriction
+     */
+    protected $legacyShortcodeEmployeeRestriction;
+
+    /**
      * Aggregated external data lookup status for the current request.
      * null | ok | not_found | unavailable
      *
@@ -34,25 +42,11 @@ class GFEDF {
     protected $externalDataStatus = null;
 
     /**
-     * Whether any Gravity Forms shortcode on the current page restricts access to employees.
+     * Whether the current page restricts access to employees.
      *
      * @var bool
      */
     protected $requiresEmployeeAccess = false;
-
-    /**
-     * Form IDs on the current page restricted to employees.
-     *
-     * @var int[]
-     */
-    protected $pageEmployeeOnlyFormIds = array();
-
-    /**
-     * True when a page employee shortcode names a form by title and cannot be matched by ID.
-     *
-     * @var bool
-     */
-    protected $restrictsEveryForm = false;
 
     /**
      * WordPress user ID whose college records are loaded. null until the first lookup.
@@ -60,13 +54,6 @@ class GFEDF {
      * @var int|null
      */
     protected $externalDataUserId = null;
-
-    /**
-     * Failure redirect URL from the first employee-only shortcode on the page, if set.
-     *
-     * @var string
-     */
-    protected $failureRedirectUrl = '';
 
     /**
      * Dynamic population parameter names provided by this plugin.
@@ -86,6 +73,7 @@ class GFEDF {
         $this->studentdata = new StudentData();
         $this->empdata = null;
         $this->shortcode = new GFEDF_Shortcode();
+        $this->legacyShortcodeEmployeeRestriction = new GFEDF_Legacy_Shortcode_Employee_Restriction();
 
         // This action needs to run AFTER the user has been authenticated
         //don't run this if user is on admin/backend page
@@ -353,25 +341,7 @@ class GFEDF {
      * @return bool
      */
     protected function form_requires_employee_access( $form ) {
-        if ( $this->restrictsEveryForm ) {
-            return true;
-        }
-
-        $form_id = absint( rgar( $form, 'id' ) );
-        return in_array( $form_id, $this->pageEmployeeOnlyFormIds, true );
-    }
-
-    /**
-     * Whether shortcode attributes restrict the form to employees.
-     *
-     * @param array $attributes Parsed shortcode attributes.
-     * @return bool
-     */
-    protected function shortcode_restricts_to_employees( $attributes ) {
-        $restrict_attr = strtolower( GFEDF_Config::get_restrict_attr() );
-        $restrict_value = isset( $attributes[ $restrict_attr ] ) ? $attributes[ $restrict_attr ] : '';
-
-        return strtolower( trim( (string) $restrict_value ) ) === 'employees';
+        return $this->legacyShortcodeEmployeeRestriction->form_requires_employee_access( $form );
     }
 
     /**
@@ -657,29 +627,8 @@ class GFEDF {
 
         $this->shortcode->get_shortcode_from_content( $content );
 
-        $this->pageEmployeeOnlyFormIds = array();
-        $this->restrictsEveryForm = false;
-        $this->failureRedirectUrl = '';
-        $redirect_attr = strtolower( GFEDF_Config::get_restrict_fail_redirect_attr() );
-
-        foreach ( $this->shortcode->get_shortcodes() as $attributes ) {
-            if ( ! $this->shortcode_restricts_to_employees( $attributes ) ) {
-                continue;
-            }
-
-            $form_id = $this->shortcode->get_form_id( $attributes );
-            if ( $form_id ) {
-                $this->pageEmployeeOnlyFormIds[] = $form_id;
-            } else {
-                $this->restrictsEveryForm = true;
-            }
-
-            if ( $this->failureRedirectUrl === '' && ! empty( $attributes[ $redirect_attr ] ) ) {
-                $this->failureRedirectUrl = trim( $attributes[ $redirect_attr ] );
-            }
-        }
-
-        $this->requiresEmployeeAccess = ! empty( $this->pageEmployeeOnlyFormIds ) || $this->restrictsEveryForm;
+        $this->legacyShortcodeEmployeeRestriction->apply_from_shortcodes( $this->shortcode );
+        $this->requiresEmployeeAccess = $this->legacyShortcodeEmployeeRestriction->page_requires_employee_access();
 
         if ( ! is_user_logged_in() ) {
             return;
@@ -700,7 +649,7 @@ class GFEDF {
          */
         if ( $this->requiresEmployeeAccess && ! $isEmp
             && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
-            $redirect_url = $this->failureRedirectUrl;
+            $redirect_url = $this->legacyShortcodeEmployeeRestriction->get_failure_redirect_url();
             if ( empty( $redirect_url ) ) {
                 $redirect_url = GFEDF_Config::get_default_redirect_url();
             }
