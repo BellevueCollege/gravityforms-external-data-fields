@@ -414,6 +414,12 @@ class GFEDF {
      * @return string
      */
     function maybe_block_form_display( $form_string, $form ) {
+        // Viewing the form in wp-admin / block editor is not sensitive; submissions stay gated on the front end.
+        // Block editor preview renders over REST, where is_admin() is false.
+        if ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+            return $form_string;
+        }
+
         $requires_employee_access = $this->form_requires_employee_access( $form );
 
         // Logged-out visitors still see non-employee forms so the login prompt can show.
