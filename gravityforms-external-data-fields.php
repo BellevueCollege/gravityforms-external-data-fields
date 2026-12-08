@@ -93,9 +93,131 @@ class GFEDF {
         add_filter( 'gform_validation', array( $this, 'maybe_block_form_submission' ) );
         add_action( 'gform_after_submission', array( $this, 'maybe_add_college_record_entry_notes' ), 10, 2 );
         add_filter( 'allowed_redirect_hosts', array( $this, 'allow_bellevue_redirect_host' ), 10, 2 );
+        add_filter( 'gform_form_settings_fields', array( $this, 'add_form_settings_fields' ), 10, 2 );
 
         //shortcode filters
         add_shortcode( 'gfedf_redirect_to_login', array( $this, 'gfedf_login_redirect' ) );
+    }
+
+    /**
+     * Add Bellevue College employee restriction fields to Gravity Forms form settings.
+     *
+     * @param array $fields Form settings fields.
+     * @param array $form   Gravity Forms form object.
+     * @return array
+     */
+    function add_form_settings_fields( $fields, $form ) {
+        $fields['gfedf'] = array(
+            'title'       => 'Bellevue College External Data Fields (Login Control)',
+            'description' => 'Limit who can open this form based on Bellevue College employee records. Only applies if "Require user to be logged in" is enabled.',
+            'fields'      => array(
+                array(
+                    'type'    => 'checkbox',
+                    'name'    => 'gfedfEmployeesOnly',
+                    'label'   => 'Employee restriction',
+                    'choices' => array(
+                        array(
+                            'name'  => 'gfedfEmployeesOnly',
+                            'label' => 'Restrict to employees',
+                        ),
+                    ),
+                ),
+                array(
+                    'type'                 => 'text',
+                    'name'                 => 'gfedfFailureRedirectUrl',
+                    'label'                => 'Failure redirect URL',
+                    'class'                => 'large',
+                    'description'          => 'Used when Restrict to employees is enabled. Enter a full URL (https://…) or a site-relative path (/page/). Same site, or any bellevuecollege.edu host.',
+                    'validation_callback'  => array( $this, 'validate_failure_redirect_url_setting' ),
+                ),
+            ),
+        );
+
+        return $fields;
+    }
+
+    /**
+     * Reject invalid Failure redirect URL values on form settings save.
+     *
+     * Empty is allowed. Otherwise require http(s) via wp_http_validate_url, or a
+     * same-site path via wp_validate_redirect. Bare hosts need a scheme.
+     *
+     * @param object $field Settings field object.
+     * @param mixed  $value Posted field value.
+     * @return void
+     */
+    function validate_failure_redirect_url_setting( $field, $value ) {
+        $url = trim( (string) $value );
+        if ( $url === '' || wp_http_validate_url( $url ) ) {
+            return;
+        }
+
+        if ( str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' )
+            && wp_validate_redirect( $url, false ) !== false ) {
+            return;
+        }
+
+        $field->set_error( 'Enter a full URL starting with http:// or https://, or a site-relative path starting with /.' );
+    }
+
+    /**
+     * Whether the form has the employees-only form setting enabled.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return bool
+     */
+    protected function form_has_employees_only_setting( $form ) {
+        return ! empty( rgar( $form, 'gfedfEmployeesOnly' ) );
+    }
+
+    /**
+     * Whether any embedded form on the page has the employees-only form setting.
+     *
+     * @param string $content Post content.
+     * @return bool
+     */
+    protected function page_has_employee_only_form_setting( $content ) {
+        if ( ! class_exists( 'GFAPI' ) ) {
+            return false;
+        }
+
+        foreach ( $this->get_embedded_form_ids( $content ) as $form_id ) {
+            $form = GFAPI::get_form( $form_id );
+            if ( ! empty( $form ) && ! is_wp_error( $form ) && $this->form_has_employees_only_setting( $form ) ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Failure redirect for the current page: form setting, then shortcode, then default.
+     *
+     * @param string $content Post content.
+     * @return string
+     */
+    protected function get_page_failure_redirect_url( $content ) {
+        if ( class_exists( 'GFAPI' ) ) {
+            foreach ( $this->get_embedded_form_ids( $content ) as $form_id ) {
+                $form = GFAPI::get_form( $form_id );
+                if ( empty( $form ) || is_wp_error( $form ) || ! $this->form_has_employees_only_setting( $form ) ) {
+                    continue;
+                }
+
+                $setting_url = trim( (string) rgar( $form, 'gfedfFailureRedirectUrl' ) );
+                if ( $setting_url !== '' ) {
+                    return $setting_url;
+                }
+            }
+        }
+
+        $legacy_url = $this->legacyShortcodeEmployeeRestriction->get_failure_redirect_url();
+        if ( $legacy_url !== '' ) {
+            return $legacy_url;
+        }
+
+        return GFEDF_Config::get_default_redirect_url();
     }
 
     // Add shortcode for redirect to login
@@ -335,12 +457,18 @@ class GFEDF {
     }
 
     /**
-     * Whether the current page restricts this form to employees.
+     * Whether this form restricts access to employees.
+     *
+     * Form setting first; shortcode allow="employees" remains as dual-read legacy.
      *
      * @param array $form Gravity Forms form object.
      * @return bool
      */
     protected function form_requires_employee_access( $form ) {
+        if ( $this->form_has_employees_only_setting( $form ) ) {
+            return true;
+        }
+
         return $this->legacyShortcodeEmployeeRestriction->form_requires_employee_access( $form );
     }
 
@@ -596,9 +724,7 @@ class GFEDF {
             strlen( $student_only_domain ),
             true
         ) === 0;
-
-        //$is_student_only_account = true; // DEBUGGING ONLY -- forces student-only account
-
+        // $is_student_only_account = true; // DEBUGGING ONLY — treat every login as student-only (skips employee lookup; use to test employee-only forms)
         // Always query students first; my.bellevuecollege.edu accounts are student-only.
         $this->studentdata = new StudentData( $username );
 
@@ -634,7 +760,8 @@ class GFEDF {
         $this->shortcode->get_shortcode_from_content( $content );
 
         $this->legacyShortcodeEmployeeRestriction->apply_from_shortcodes( $this->shortcode );
-        $this->requiresEmployeeAccess = $this->legacyShortcodeEmployeeRestriction->page_requires_employee_access();
+        $this->requiresEmployeeAccess = $this->page_has_employee_only_form_setting( $content )
+            || $this->legacyShortcodeEmployeeRestriction->page_requires_employee_access();
 
         if ( ! is_user_logged_in() ) {
             return;
@@ -649,16 +776,13 @@ class GFEDF {
         $isEmp = $this->empdata && $this->empdata->is_employee();
 
         /*
-         * Limited access for employees based on shortcode attribute.
+         * Limited access for employees (form setting and/or shortcode).
          * Redirect only when the lookup completed and the user is not an employee.
          * During an API outage, fail closed via maybe_block_* instead of redirecting.
          */
         if ( $this->requiresEmployeeAccess && ! $isEmp
             && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
-            $redirect_url = $this->legacyShortcodeEmployeeRestriction->get_failure_redirect_url();
-            if ( empty( $redirect_url ) ) {
-                $redirect_url = GFEDF_Config::get_default_redirect_url();
-            }
+            $redirect_url = $this->get_page_failure_redirect_url( $content );
             if ( ! empty( $redirect_url ) ) {
                 wp_safe_redirect( $redirect_url );
                 exit;
