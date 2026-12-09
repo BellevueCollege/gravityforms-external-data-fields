@@ -104,11 +104,20 @@ Shortcode-only restriction still only applies when that shortcode is present in 
 
 Disable the Gravity Forms Partial Entries add-on on employee-restricted or `bc_*` forms. Partial saves can store data before this plugin's gate runs.
 
-##### Future to-do
+##### Migration path
 
-After every shortcode-restricted form has **Restrict to employees** enabled in Form Settings, remove shortcode-based authorization:
+Do these in order. Steps 1–2 are for anyone maintaining forms. Steps 3–4 are for plugin maintainers after the forms are migrated.
 
-1. Delete `classes/legacyShortcodeEmployeeRestriction.php`.
-2. Remove its `require_once` and call sites in `gravityforms-external-data-fields.php` so Form Settings alone authorize employee access.
+1. **Use Form Settings for anything you touch**  
+   When you create or edit an employee-only form, turn on **Restrict to employees** there (and set a failure redirect if you need one). You can leave old `allow="employees"` shortcodes alone for now—they still work—but new work should not add them. If a shortcode restriction is still in use, the plugin logs a deprecation notice with the page and form.
+
+2. **Move remaining shortcode restrictions onto the form**  
+   Search the site for `allow="employees"` (and `failure_redirect_url` on those shortcodes). For each form: enable the Form Setting, copy any failure redirect into Form Settings, then remove the attributes from the shortcode. Once that is done, the same form stays restricted whether you embed it with a shortcode or a block.
+
+3. **Delete the shortcode restriction code**  
+   When no pages rely on `allow="employees"` anymore, remove the legacy shortcode restriction class (`classes/legacyShortcodeEmployeeRestriction.php`), its hooks/call sites in `gravityforms-external-data-fields.php`, and any `GFEDF_RESTRICT_ATTR` / `GFEDF_RESTRICT_FAIL_REDIRECT_ATTR` defines in `wp-config.php`. Wait until migration is finished—taking this out too early would leave shortcode-only pages open.
+
+4. **Simplify how the plugin loads college data**  
+   Today the plugin looks at page content early to decide whether to call the Data API. After step 3, change that so data loads when Gravity Forms actually displays or fills the form. Employee checks then stay on the form itself (show a message or redirect when the form runs; still block bad submits). You can also drop the helpers that only exist to find form IDs by parsing the page.
 
 More detail: [Plugin Functionality wiki](https://github.com/BellevueCollege/gravityforms-external-data-fields/wiki/Plugin-Functionality).
