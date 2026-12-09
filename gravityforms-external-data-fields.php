@@ -83,6 +83,7 @@ class GFEDF {
         add_filter( 'gform_get_form_filter', array( $this, 'maybe_block_form_display' ), 10, 2 );
         add_filter( 'gform_validation', array( $this, 'maybe_block_form_submission' ) );
         add_action( 'gform_after_submission', array( $this, 'maybe_add_college_record_entry_notes' ), 10, 2 );
+        add_action( 'gform_enqueue_scripts', array( $this, 'maybe_redirect_non_employee_form' ), 10, 2 );
         add_filter( 'allowed_redirect_hosts', array( $this, 'allow_bellevue_redirect_host' ), 10, 2 );
         add_filter( 'gform_form_settings_fields', array( $this, 'add_form_settings_fields' ), 10, 2 );
 
@@ -208,27 +209,62 @@ class GFEDF {
     }
 
     /**
-     * Failure redirect for the current page: form setting, then default.
+     * Failure redirect for one form: form setting, then default.
      *
-     * @param string $content Post content.
+     * @param array $form Gravity Forms form object.
      * @return string
      */
-    protected function get_page_failure_redirect_url( $content ) {
-        if ( class_exists( 'GFAPI' ) ) {
-            foreach ( $this->get_embedded_form_ids( $content ) as $form_id ) {
-                $form = GFAPI::get_form( $form_id );
-                if ( empty( $form ) || is_wp_error( $form ) || ! $this->form_has_employees_only_setting( $form ) ) {
-                    continue;
-                }
-
-                $setting_url = trim( (string) rgar( $form, 'gfedfFailureRedirectUrl' ) );
-                if ( $setting_url !== '' ) {
-                    return $setting_url;
-                }
-            }
+    protected function get_form_failure_redirect_url( $form ) {
+        $setting_url = trim( (string) rgar( $form, 'gfedfFailureRedirectUrl' ) );
+        if ( $setting_url !== '' ) {
+            return $setting_url;
         }
 
         return GFEDF_Config::get_default_redirect_url();
+    }
+
+    /**
+     * Redirect non-employees away from employees-only forms before page body output.
+     *
+     * Runs during script enqueue so headers are still open. API outages fail closed
+     * at form display/submit instead of redirecting.
+     *
+     * @param array $form    Gravity Forms form object.
+     * @param bool  $is_ajax Whether the form uses AJAX.
+     * @return void
+     */
+    function maybe_redirect_non_employee_form( $form, $is_ajax ) {
+        // Same preview bypass as maybe_block_form_display: admin/REST may show the form.
+        if ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+            return;
+        }
+
+        if ( ! $this->form_requires_employee_access( $form ) ) {
+            return;
+        }
+
+        if ( ! is_user_logged_in() ) {
+            return;
+        }
+
+        $this->load_external_data_for_current_user();
+
+        if ( $this->externalDataStatus === DataApi::STATUS_UNAVAILABLE ) {
+            return;
+        }
+
+        if ( $this->empdata && $this->empdata->is_employee() ) {
+            return;
+        }
+
+        $redirect_url = $this->get_form_failure_redirect_url( $form );
+        if ( $redirect_url === '' ) {
+            return;
+        }
+
+        // Rejected hosts fall back to the site homepage.
+        wp_redirect( wp_validate_redirect( $redirect_url, home_url( '/' ) ) );
+        exit;
     }
 
     // Add shortcode for redirect to login
@@ -765,8 +801,8 @@ class GFEDF {
 
     /*******
     * Check if user authenticated, then gather data for user.
-    * Also checks if 'allow' is set to restrict type of user and redirects as necessary
-    * This function must be in 'wp' action so that global WP variables (i.e. $post) are available
+    * This function must be in 'wp' action so that global WP variables (i.e. $post) are available.
+    * Employee failure redirects run on gform_enqueue_scripts instead.
     *******/
     function after_auth_action () {
         
@@ -797,22 +833,6 @@ class GFEDF {
         }
 
         $this->load_external_data_for_current_user();
-        $isEmp = $this->empdata && $this->empdata->is_employee();
-
-        /*
-         * Limited access for employees (Form Settings).
-         * Redirect only when the lookup completed and the user is not an employee.
-         * During an API outage, fail closed via maybe_block_* instead of redirecting.
-         */
-        if ( $this->requiresEmployeeAccess && ! $isEmp
-            && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
-            $redirect_url = $this->get_page_failure_redirect_url( $content );
-            if ( ! empty( $redirect_url ) ) {
-                // Rejected hosts fall back to the site homepage.
-                wp_redirect( wp_validate_redirect( $redirect_url, home_url( '/' ) ) );
-                exit;
-            }
-        }
     }
 }
 
