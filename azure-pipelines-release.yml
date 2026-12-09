@@ -1,0 +1,32 @@
+trigger: none
+pr: none
+
+resources:
+  repositories:
+    - repository: templates
+      type: github
+      name: BellevueCollege/bc-wordpress-devops-templates
+      endpoint: github-service-connection
+
+  pipelines:
+    - pipeline: ci
+      source: 'gravityforms-external-data-fields'
+      trigger:
+        branches:
+          include:
+            - 'refs/tags/v*'
+
+extends:
+  template: templates/release/plugin-release.yml@templates
+  parameters:
+
+    pluginName: 'gravityforms-external-data-fields'
+    githubRepo: 'gravityforms-external-data-fields'
+
+    productionEnvironments:
+      - name: FormsProdC
+        displayName: 'On Site: Forms (formsprod-c)'
+        environment: onprem-forms
+        sshServiceConnection: formsprod-c1
+        variableGroup: onprem-forms
+        agentPool: Default

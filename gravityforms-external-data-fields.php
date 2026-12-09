@@ -4,7 +4,7 @@ Plugin Name: Gravity Forms External Data Fields
 Plugin URI: https://github.com/BellevueCollege/gravityforms-external-data-fields
 Description: Extend Gravity Forms with Bellevue College data api data
 Author: Bellevue College Integration Team
-Version: 3.0.0
+Version: 3.0.1
 Author URI: http://www.bellevuecollege.edu
 GitHub Plugin URI: bellevuecollege/gravityforms-external-data-fields
 */
@@ -12,9 +12,9 @@ GitHub Plugin URI: bellevuecollege/gravityforms-external-data-fields
 defined ( 'ABSPATH' ) OR exit;
 
 require_once( plugin_dir_path( __FILE__ ) . 'classes/config.php' );
-require_once( "classes/shortcode.php" );
-require_once( "classes/studentData.php" );
-require_once( "classes/employeeData.php" );
+require_once( plugin_dir_path( __FILE__ ) . 'classes/shortcode.php' );
+require_once( plugin_dir_path( __FILE__ ) . 'classes/studentData.php' );
+require_once( plugin_dir_path( __FILE__ ) . 'classes/employeeData.php' );
 //error_reporting ( E_ALL ^ E_NOTICE ); // Report all errors except E_NOTICE
 
 class GFEDF {
@@ -34,11 +34,39 @@ class GFEDF {
     protected $externalDataStatus = null;
 
     /**
-     * Whether the current page shortcode restricts access to employees.
+     * Whether any Gravity Forms shortcode on the current page restricts access to employees.
      *
      * @var bool
      */
     protected $requiresEmployeeAccess = false;
+
+    /**
+     * Form IDs on the current page restricted to employees.
+     *
+     * @var int[]
+     */
+    protected $pageEmployeeOnlyFormIds = array();
+
+    /**
+     * True when a page employee shortcode names a form by title and cannot be matched by ID.
+     *
+     * @var bool
+     */
+    protected $restrictsEveryForm = false;
+
+    /**
+     * WordPress user ID whose college records are loaded. null until the first lookup.
+     *
+     * @var int|null
+     */
+    protected $externalDataUserId = null;
+
+    /**
+     * Failure redirect URL from the first employee-only shortcode on the page, if set.
+     *
+     * @var string
+     */
+    protected $failureRedirectUrl = '';
 
     /**
      * Dynamic population parameter names provided by this plugin.
@@ -75,6 +103,7 @@ class GFEDF {
 
         add_filter( 'gform_get_form_filter', array( $this, 'maybe_block_form_display' ), 10, 2 );
         add_filter( 'gform_validation', array( $this, 'maybe_block_form_submission' ) );
+        add_action( 'gform_after_submission', array( $this, 'maybe_add_college_record_entry_notes' ), 10, 2 );
         add_filter( 'allowed_redirect_hosts', array( $this, 'allow_bellevue_redirect_host' ), 10, 2 );
 
         //shortcode filters
@@ -201,14 +230,25 @@ class GFEDF {
      * @return bool
      */
     protected function form_uses_external_data_fields( $form ) {
+        return ! empty( $this->get_external_data_inputs( $form ) );
+    }
+
+    /**
+     * Map of Gravity Forms input IDs to this plugin's population parameter names.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return array<string, string> Input ID => parameter name (for example bc_sid).
+     */
+    protected function get_external_data_inputs( $form ) {
+        $external_inputs = array();
         $fields = rgar( $form, 'fields' );
         if ( empty( $fields ) || ! is_array( $fields ) ) {
-            return false;
+            return $external_inputs;
         }
 
         foreach ( $fields as $field ) {
             if ( ! empty( $field->inputName ) && in_array( $field->inputName, $this->externalDataParameters, true ) ) {
-                return true;
+                $external_inputs[ (string) $field->id ] = $field->inputName;
             }
 
             if ( empty( $field->inputs ) || ! is_array( $field->inputs ) ) {
@@ -218,12 +258,12 @@ class GFEDF {
             foreach ( $field->inputs as $input ) {
                 $input_name = rgar( $input, 'name' );
                 if ( ! empty( $input_name ) && in_array( $input_name, $this->externalDataParameters, true ) ) {
-                    return true;
+                    $external_inputs[ (string) rgar( $input, 'id' ) ] = $input_name;
                 }
             }
         }
 
-        return false;
+        return $external_inputs;
     }
 
     /**
@@ -263,22 +303,22 @@ class GFEDF {
     }
 
     /**
-     * Resolve the embedded Gravity Forms form ID from shortcode or block.
+     * Resolve embedded Gravity Forms form IDs from shortcodes and blocks.
      *
      * @param string $content Post content.
-     * @return int
+     * @return int[]
      */
-    protected function get_embedded_form_id( $content ) {
-        $form_id = $this->shortcode->get_attribute_value( 'id' );
-        if ( ! empty( $form_id ) ) {
-            return absint( $form_id );
+    protected function get_embedded_form_ids( $content ) {
+        $form_ids = array();
+        foreach ( $this->shortcode->get_shortcodes() as $attributes ) {
+            $form_ids[] = $this->shortcode->get_form_id( $attributes );
         }
 
-        if ( ! has_block( 'gravityforms/form', $content ) ) {
-            return 0;
+        if ( has_block( 'gravityforms/form', $content ) ) {
+            $form_ids[] = $this->find_gravity_forms_block_form_id( parse_blocks( $content ) );
         }
 
-        return $this->find_gravity_forms_block_form_id( parse_blocks( $content ) );
+        return array_unique( array_filter( $form_ids ) );
     }
 
     /**
@@ -292,17 +332,46 @@ class GFEDF {
             return true;
         }
 
-        $form_id = $this->get_embedded_form_id( $content );
-        if ( empty( $form_id ) || ! class_exists( 'GFAPI' ) ) {
+        if ( ! class_exists( 'GFAPI' ) ) {
             return false;
         }
 
-        $form = GFAPI::get_form( $form_id );
-        if ( empty( $form ) || is_wp_error( $form ) ) {
-            return false;
+        foreach ( $this->get_embedded_form_ids( $content ) as $form_id ) {
+            $form = GFAPI::get_form( $form_id );
+            if ( ! empty( $form ) && ! is_wp_error( $form ) && $this->form_uses_external_data_fields( $form ) ) {
+                return true;
+            }
         }
 
-        return $this->form_uses_external_data_fields( $form );
+        return false;
+    }
+
+    /**
+     * Whether the current page restricts this form to employees.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return bool
+     */
+    protected function form_requires_employee_access( $form ) {
+        if ( $this->restrictsEveryForm ) {
+            return true;
+        }
+
+        $form_id = absint( rgar( $form, 'id' ) );
+        return in_array( $form_id, $this->pageEmployeeOnlyFormIds, true );
+    }
+
+    /**
+     * Whether shortcode attributes restrict the form to employees.
+     *
+     * @param array $attributes Parsed shortcode attributes.
+     * @return bool
+     */
+    protected function shortcode_restricts_to_employees( $attributes ) {
+        $restrict_attr = strtolower( GFEDF_Config::get_restrict_attr() );
+        $restrict_value = isset( $attributes[ $restrict_attr ] ) ? $attributes[ $restrict_attr ] : '';
+
+        return strtolower( trim( (string) $restrict_value ) ) === 'employees';
     }
 
     /**
@@ -341,21 +410,30 @@ class GFEDF {
     }
 
     /**
-     * Whether dependent forms should be blocked for the current request.
+     * Whether this form should be blocked for the current user.
      *
+     * Loads college records when needed so the decision does not depend on earlier hooks.
+     *
+     * @param array $form                     Gravity Forms form object.
+     * @param bool  $requires_employee_access Whether only employees may use this form.
      * @return bool
      */
-    protected function should_block_external_data_form() {
-        // Fail closed: employee-only pages require a confirmed employee match.
-        if ( $this->requiresEmployeeAccess ) {
-            $is_employee = $this->empdata && $this->empdata->is_employee();
-            if ( ! $is_employee ) {
-                return true;
-            }
+    protected function should_block_external_data_form( $form, $requires_employee_access ) {
+        if ( ! $requires_employee_access && ! $this->form_uses_external_data_fields( $form ) ) {
+            return false;
         }
 
-        return $this->externalDataStatus === DataApi::STATUS_NOT_FOUND
-            || $this->externalDataStatus === DataApi::STATUS_UNAVAILABLE;
+        if ( ! is_user_logged_in() ) {
+            return true;
+        }
+
+        $this->load_external_data_for_current_user();
+
+        if ( $requires_employee_access ) {
+            return ! ( $this->empdata && $this->empdata->is_employee() );
+        }
+
+        return $this->externalDataStatus !== self::STATUS_OK;
     }
 
     /**
@@ -366,19 +444,26 @@ class GFEDF {
      * @return string
      */
     function maybe_block_form_display( $form_string, $form ) {
-        if ( ! $this->should_block_external_data_form() ) {
+        $requires_employee_access = $this->form_requires_employee_access( $form );
+
+        // Logged-out visitors still see non-employee forms so the login prompt can show.
+        if ( ! is_user_logged_in() && ! $requires_employee_access ) {
             return $form_string;
         }
 
-        if ( ! $this->requiresEmployeeAccess && ! $this->form_uses_external_data_fields( $form ) ) {
+        if ( ! $this->should_block_external_data_form( $form, $requires_employee_access ) ) {
             return $form_string;
         }
 
         // Reuse Gravity Forms validation styling for a familiar error presentation.
-        $message = wp_kses(
-            $this->get_external_data_error_message(),
-            array( 'a' => array( 'href' => true ) )
-        );
+        if ( $requires_employee_access && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
+            $message = 'This form is available to Bellevue College employees only.';
+        } else {
+            $message = wp_kses(
+                $this->get_external_data_error_message(),
+                array( 'a' => array( 'href' => true ) )
+            );
+        }
 
         return "<div class='validation_error alert alert-danger'>" . $message . '</div>';
     }
@@ -392,11 +477,8 @@ class GFEDF {
     function maybe_block_form_submission( $validation_result ) {
         $form = $validation_result['form'];
 
-        if ( ! $this->should_block_external_data_form() ) {
-            return $validation_result;
-        }
-
-        if ( ! $this->requiresEmployeeAccess && ! $this->form_uses_external_data_fields( $form ) ) {
+        $requires_employee_access = $this->form_requires_employee_access( $form );
+        if ( ! $this->should_block_external_data_form( $form, $requires_employee_access ) ) {
             return $validation_result;
         }
 
@@ -405,10 +487,14 @@ class GFEDF {
         // Standard Gravity Forms pattern: mark a field failed so the form-level error is shown.
         if ( ! empty( $form['fields'][0] ) ) {
             $form['fields'][0]->failed_validation  = true;
-            $form['fields'][0]->validation_message = wp_kses(
-                $this->get_external_data_error_message(),
-                array( 'a' => array( 'href' => true ) )
-            );
+            if ( $requires_employee_access && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
+                $form['fields'][0]->validation_message = 'This form is available to Bellevue College employees only.';
+            } else {
+                $form['fields'][0]->validation_message = wp_kses(
+                    $this->get_external_data_error_message(),
+                    array( 'a' => array( 'href' => true ) )
+                );
+            }
         }
 
         $validation_result['form'] = $form;
@@ -427,6 +513,126 @@ class GFEDF {
             $hosts[] = $host;
         }
         return $hosts;
+    }
+
+    /**
+     * Add entry notes with the college record and SID/email mismatches after submit.
+     *
+     * Prefills stay editable; staff use the notes to compare posted values to the API record.
+     *
+     * @param array $entry Gravity Forms entry.
+     * @param array $form  Gravity Forms form object.
+     * @return void
+     */
+    function maybe_add_college_record_entry_notes( $entry, $form ) {
+        if ( ! class_exists( 'GFAPI' ) || ! method_exists( 'GFAPI', 'add_note' ) ) {
+            return;
+        }
+
+        $external_inputs = $this->get_external_data_inputs( $form );
+        if ( empty( $external_inputs ) ) {
+            return;
+        }
+
+        if ( ! is_user_logged_in() ) {
+            return;
+        }
+
+        $this->load_external_data_for_current_user();
+        if ( $this->externalDataStatus !== self::STATUS_OK ) {
+            return;
+        }
+
+        $entry_id = absint( rgar( $entry, 'id' ) );
+        if ( empty( $entry_id ) ) {
+            return;
+        }
+
+        $college_sid = (string) $this->populate_bc_sid( '' );
+        $college_email = (string) $this->populate_bc_email( '' );
+        $college_first_name = (string) $this->populate_bc_first_name( '' );
+        $college_last_name = (string) $this->populate_bc_last_name( '' );
+        $college_dayphone = (string) $this->populate_bc_dayphone( '' );
+        $college_evephone = (string) $this->populate_bc_evephone( '' );
+
+        $snapshot = sprintf(
+            "College record on file for signed-in user:\nSID: %s\nName: %s %s\nEmail: %s\nDay phone: %s\nEvening phone: %s",
+            $college_sid,
+            $college_first_name,
+            $college_last_name,
+            $college_email,
+            $college_dayphone,
+            $college_evephone
+        );
+
+        GFAPI::add_note( $entry_id, 0, 'GFEDF', $snapshot, 'gfedf', 'info' );
+
+        $mismatches = array();
+        foreach ( $external_inputs as $input_id => $parameter ) {
+            if ( $parameter !== 'bc_sid' && $parameter !== 'bc_email' ) {
+                continue;
+            }
+
+            $posted_value = trim( (string) rgar( $entry, $input_id ) );
+            $college_value = $parameter === 'bc_sid' ? $college_sid : $college_email;
+
+            if ( strcasecmp( $posted_value, trim( $college_value ) ) === 0 ) {
+                continue;
+            }
+
+            $label = $parameter === 'bc_sid' ? 'SID' : 'Email';
+            $mismatches[] = sprintf(
+                "%s posted as \"%s\" but college record has \"%s\".",
+                $label,
+                $posted_value,
+                $college_value
+            );
+        }
+
+        if ( empty( $mismatches ) ) {
+            return;
+        }
+
+        $mismatch_note = "Posted identity fields differ from the college record:\n" . implode( "\n", $mismatches );
+        GFAPI::add_note( $entry_id, 0, 'GFEDF', $mismatch_note, 'gfedf', 'warning' );
+    }
+
+    /**
+     * Look up the signed-in user's student and employee records once per user per request.
+     *
+     * @return void
+     */
+    protected function load_external_data_for_current_user() {
+        $current_user = wp_get_current_user();
+        $user_id = (int) $current_user->ID;
+        if ( $this->externalDataUserId === $user_id ) {
+            return;
+        }
+
+        $this->externalDataUserId = $user_id;
+        $username = $current_user->user_login;
+        //$username = 'student.test@bellevuecollege.edu'; // DEBUGGING ONLY -- TEST ACCOUNT USERNAME
+        $student_only_domain = '@my.bellevuecollege.edu';
+        $is_student_only_account = substr_compare(
+            $username,
+            $student_only_domain,
+            -strlen( $student_only_domain ),
+            strlen( $student_only_domain ),
+            true
+        ) === 0;
+
+        //$is_student_only_account = true; // DEBUGGING ONLY -- forces student-only account
+
+        // Always query students first; my.bellevuecollege.edu accounts are student-only.
+        $this->studentdata = new StudentData( $username );
+
+        $this->empdata = null;
+        if ( ! $is_student_only_account ) {
+            $this->empdata = new EmployeeData( $username );
+        }
+
+        $this->externalDataStatus = $this->aggregate_external_data_status();
+        debug_log( "GFEDF :: aggregated external data status: " . $this->externalDataStatus );
     }
 
     /*******
@@ -451,9 +657,29 @@ class GFEDF {
 
         $this->shortcode->get_shortcode_from_content( $content );
 
-        $restrict_attr = GFEDF_Config::get_restrict_attr();
-        $restrict_value = $this->shortcode->get_attribute_value( $restrict_attr );
-        $this->requiresEmployeeAccess = ( ! empty( $restrict_value ) && strtolower( $restrict_value ) === 'employees' );
+        $this->pageEmployeeOnlyFormIds = array();
+        $this->restrictsEveryForm = false;
+        $this->failureRedirectUrl = '';
+        $redirect_attr = strtolower( GFEDF_Config::get_restrict_fail_redirect_attr() );
+
+        foreach ( $this->shortcode->get_shortcodes() as $attributes ) {
+            if ( ! $this->shortcode_restricts_to_employees( $attributes ) ) {
+                continue;
+            }
+
+            $form_id = $this->shortcode->get_form_id( $attributes );
+            if ( $form_id ) {
+                $this->pageEmployeeOnlyFormIds[] = $form_id;
+            } else {
+                $this->restrictsEveryForm = true;
+            }
+
+            if ( $this->failureRedirectUrl === '' && ! empty( $attributes[ $redirect_attr ] ) ) {
+                $this->failureRedirectUrl = trim( $attributes[ $redirect_attr ] );
+            }
+        }
+
+        $this->requiresEmployeeAccess = ! empty( $this->pageEmployeeOnlyFormIds ) || $this->restrictsEveryForm;
 
         if ( ! is_user_logged_in() ) {
             return;
@@ -464,29 +690,8 @@ class GFEDF {
             return;
         }
 
-        $current_user = wp_get_current_user();
-        $username = $current_user->user_login;
-        //$username = 'student.test@bellevuecollege.edu'; // DEBUGGING ONLY -- TEST ACCOUNT USERNAME
-        $student_only_domain = '@my.bellevuecollege.edu';
-        $is_student_only_account = substr_compare(
-            $username,
-            $student_only_domain,
-            -strlen( $student_only_domain ),
-            strlen( $student_only_domain ),
-            true
-        ) === 0;
-
-        // Always query students first; my.bellevuecollege.edu accounts are student-only.
-        $this->studentdata = new StudentData( $username );
-
-        $isEmp = false;
-        if ( ! $is_student_only_account ) {
-            $this->empdata = new EmployeeData( $username );
-            $isEmp = $this->empdata->is_employee();
-        }
-
-        $this->externalDataStatus = $this->aggregate_external_data_status();
-        debug_log( "GFEDF :: aggregated external data status: " . $this->externalDataStatus );
+        $this->load_external_data_for_current_user();
+        $isEmp = $this->empdata && $this->empdata->is_employee();
 
         /*
          * Limited access for employees based on shortcode attribute.
@@ -495,7 +700,7 @@ class GFEDF {
          */
         if ( $this->requiresEmployeeAccess && ! $isEmp
             && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
-            $redirect_url = $this->shortcode->get_attribute_value( GFEDF_Config::get_restrict_fail_redirect_attr() );
+            $redirect_url = $this->failureRedirectUrl;
             if ( empty( $redirect_url ) ) {
                 $redirect_url = GFEDF_Config::get_default_redirect_url();
             }

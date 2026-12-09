@@ -5,8 +5,8 @@ This plugin is used by authenticated forms that pre-populate field data. It conn
 
 ### Requirements
 
-+   PHP 5.5 or PHP 7.x
-+   WordPress 4.75, 4.98
++   PHP 8.x
++   WordPress 6.x
 +   Gravity Forms
 +   BC Data API
 
@@ -49,7 +49,8 @@ Debug logging defaults to off. Enable it in `wp-config.php` when troubleshooting
 define( 'GFEDF_ENABLE_DEBUG_LOG', true );
 ```
 
-The Data API bearer token is stored encrypted (OpenSSL AES-256-CBC, key from `wp_salt( 'auth' )`) in a WordPress transient that expires after the configured TTL.
+The Data API bearer token is stored encrypted with libsodium `secretbox` (XSalsa20-Poly1305), using a key derived from `wp_salt( 'auth' )`, in a WordPress transient that expires after the configured TTL.
+
 #### Migrating from `config.php`
 
 If you previously used a plugin-root `config.php` copied from `config-sample.php`, move those values into the corresponding `GFEDF_*` constants in `wp-config.php`, then delete the plugin `config.php` file.
@@ -86,11 +87,14 @@ To pre-populate a Gravity Forms field, open the field in the Form Editor, go to 
 
 Student data is preferred when the logged-in user has a student record; otherwise employee data is used (except `bc_evephone`, which is student-only).
 
-#### Additional functionality
+These fields are editable starting values. After submit, the plugin adds a Gravity Forms entry note with the signed-in user's college record (SID, name, email, phones). If the posted `bc_sid` or `bc_email` differs from that record, a second warning note is added. Posted field values are not overwritten.
 
-[Visit the wiki](https://github.com/BellevueCollege/gravityforms-external-data-fields/wiki/Plugin-Functionality) for additional info on restricting the login to only employees.
+#### Employee-only forms
 
+Restrict a form to employees with the Gravity Forms shortcode attribute `allow="employees"` (or the attribute name from `GFEDF_RESTRICT_ATTR`). Optional `failure_redirect_url` redirects non-employees when the lookup completes.
 
-### Updates
+Employee restriction is read from Gravity Forms shortcodes in the current page or post content. It does not apply to forms embedded only via widgets, theme PHP, or the Gravity Forms block (blocks have no `allow` attribute). Cross-page submission of an employee form from a page without that shortcode is a known gap; a future form-settings change is planned to close it.
 
-- May 2017 - The plugin was updated to change from getting data directly from ODS/connection to MSSQL to using the new BC DataAPI. The plugin was massively refactored with this update.
+Disable the Gravity Forms Partial Entries add-on on employee-restricted or `bc_*` forms. Partial saves can store data before this plugin's gate runs.
+
+More detail: [Plugin Functionality wiki](https://github.com/BellevueCollege/gravityforms-external-data-fields/wiki/Plugin-Functionality).
