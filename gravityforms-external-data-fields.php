@@ -13,7 +13,6 @@ defined ( 'ABSPATH' ) OR exit;
 
 require_once( plugin_dir_path( __FILE__ ) . 'classes/config.php' );
 require_once( plugin_dir_path( __FILE__ ) . 'classes/shortcode.php' );
-require_once( plugin_dir_path( __FILE__ ) . 'classes/legacyShortcodeEmployeeRestriction.php' );
 require_once( plugin_dir_path( __FILE__ ) . 'classes/studentData.php' );
 require_once( plugin_dir_path( __FILE__ ) . 'classes/employeeData.php' );
 //error_reporting ( E_ALL ^ E_NOTICE ); // Report all errors except E_NOTICE
@@ -25,13 +24,6 @@ class GFEDF {
     protected $studentdata;
     protected $empdata;
     protected $shortcode;
-
-    /**
-     * Temporary shortcode-based employee restriction (see README Migration path).
-     *
-     * @var GFEDF_Legacy_Shortcode_Employee_Restriction
-     */
-    protected $legacyShortcodeEmployeeRestriction;
 
     /**
      * Aggregated external data lookup status for the current request.
@@ -73,7 +65,6 @@ class GFEDF {
         $this->studentdata = new StudentData();
         $this->empdata = null;
         $this->shortcode = new GFEDF_Shortcode();
-        $this->legacyShortcodeEmployeeRestriction = new GFEDF_Legacy_Shortcode_Employee_Restriction();
 
         // This action needs to run AFTER the user has been authenticated
         //don't run this if user is on admin/backend page
@@ -217,7 +208,7 @@ class GFEDF {
     }
 
     /**
-     * Failure redirect for the current page: form setting, then shortcode, then default.
+     * Failure redirect for the current page: form setting, then default.
      *
      * @param string $content Post content.
      * @return string
@@ -235,11 +226,6 @@ class GFEDF {
                     return $setting_url;
                 }
             }
-        }
-
-        $legacy_url = $this->legacyShortcodeEmployeeRestriction->get_failure_redirect_url();
-        if ( $legacy_url !== '' ) {
-            return $legacy_url;
         }
 
         return GFEDF_Config::get_default_redirect_url();
@@ -492,10 +478,9 @@ class GFEDF {
     }
 
     /**
-     * Whether this form restricts access to employees.
+     * Whether this form restricts access to employees via Form Settings.
      *
      * Only when Gravity Forms requires login (matches Form Settings help text).
-     * Form setting first; shortcode allow="employees" remains as dual-read legacy.
      *
      * @param array $form Gravity Forms form object.
      * @return bool
@@ -505,11 +490,7 @@ class GFEDF {
             return false;
         }
 
-        if ( $this->form_has_employees_only_setting( $form ) ) {
-            return true;
-        }
-
-        return $this->legacyShortcodeEmployeeRestriction->form_requires_employee_access( $form );
+        return $this->form_has_employees_only_setting( $form );
     }
 
     /**
@@ -804,9 +785,7 @@ class GFEDF {
 
         $this->shortcode->get_shortcode_from_content( $content );
 
-        $this->legacyShortcodeEmployeeRestriction->apply_from_content( $content );
-        $this->requiresEmployeeAccess = $this->page_has_employee_only_form_setting( $content )
-            || $this->legacyShortcodeEmployeeRestriction->page_requires_employee_access();
+        $this->requiresEmployeeAccess = $this->page_has_employee_only_form_setting( $content );
 
         if ( ! is_user_logged_in() ) {
             return;
@@ -821,7 +800,7 @@ class GFEDF {
         $isEmp = $this->empdata && $this->empdata->is_employee();
 
         /*
-         * Limited access for employees (form setting and/or shortcode).
+         * Limited access for employees (Form Settings).
          * Redirect only when the lookup completed and the user is not an employee.
          * During an API outage, fail closed via maybe_block_* instead of redirecting.
          */
