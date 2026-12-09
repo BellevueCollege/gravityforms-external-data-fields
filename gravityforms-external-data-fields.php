@@ -393,27 +393,29 @@ class GFEDF {
     }
 
     /**
-     * Form ID from a gravityforms/form block tree.
+     * Form IDs from a gravityforms/form block tree.
      *
      * @param array $blocks Parsed blocks from parse_blocks().
-     * @return int
+     * @return int[]
      */
     protected function find_gravity_forms_block_form_id( $blocks ) {
+        $form_ids = array();
+
         foreach ( $blocks as $block ) {
             $block_name = isset( $block['blockName'] ) ? $block['blockName'] : '';
             if ( $block_name === 'gravityforms/form' && ! empty( $block['attrs']['formId'] ) ) {
-                return absint( $block['attrs']['formId'] );
+                $form_ids[] = absint( $block['attrs']['formId'] );
             }
 
             if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-                $inner_form_id = $this->find_gravity_forms_block_form_id( $block['innerBlocks'] );
-                if ( $inner_form_id ) {
-                    return $inner_form_id;
-                }
+                $form_ids = array_merge(
+                    $form_ids,
+                    $this->find_gravity_forms_block_form_id( $block['innerBlocks'] )
+                );
             }
         }
 
-        return 0;
+        return $form_ids;
     }
 
     /**
@@ -429,7 +431,10 @@ class GFEDF {
         }
 
         if ( has_block( 'gravityforms/form', $content ) ) {
-            $form_ids[] = $this->find_gravity_forms_block_form_id( parse_blocks( $content ) );
+            $form_ids = array_merge(
+                $form_ids,
+                $this->find_gravity_forms_block_form_id( parse_blocks( $content ) )
+            );
         }
 
         return array_unique( array_filter( $form_ids ) );
