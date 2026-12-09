@@ -7,7 +7,7 @@ This plugin is used by authenticated forms that pre-populate field data. It conn
 
 +   PHP 8.x
 +   WordPress 6.x
-+   Gravity Forms
++   Gravity Forms 2.5+ (form settings UI)
 +   BC Data API
 
 ### Configuration
@@ -26,9 +26,9 @@ define( 'GFEDF_DATA_API_CLIENT_KEY', 'your-client-key' );
 
 | Constant | Default | Description |
 |---|---|---|
-| `GFEDF_RESTRICT_ATTR` | `allow` | Restriction attribute used in the Gravity Forms shortcode |
-| `GFEDF_RESTRICT_FAIL_REDIRECT_ATTR` | `failure_redirect_url` | Shortcode attribute for redirect URL when restriction fails (same site, or any `bellevuecollege.edu` host/subdomain; uses `wp_safe_redirect`) |
-| `GFEDF_DEFAULT_REDIRECT_URL` | `""` | Default redirect URL if none is provided in the shortcode (same site, or any `bellevuecollege.edu` host/subdomain) |
+| `GFEDF_RESTRICT_ATTR` | `allow` | Deprecated shortcode restriction attribute name (prefer Form Settings) |
+| `GFEDF_RESTRICT_FAIL_REDIRECT_ATTR` | `failure_redirect_url` | Deprecated shortcode attribute for redirect when restriction fails (prefer Form Settings) |
+| `GFEDF_DEFAULT_REDIRECT_URL` | `""` | Default redirect URL if none is set on the form or shortcode (same site, or any `bellevuecollege.edu` host/subdomain; uses `wp_validate_redirect`, homepage fallback) |
 | `GFEDF_DATA_API_STUB_EMP` | `employee/%s` | Employee endpoint path stub |
 | `GFEDF_DATA_API_STUB_STU` | `student/%s` | Student endpoint path stub |
 | `GFEDF_DATA_API_STUB_AUTH` | `auth/login` | Auth/login endpoint path stub |
@@ -91,10 +91,24 @@ These fields are editable starting values. After submit, the plugin adds a Gravi
 
 #### Employee-only forms
 
-Restrict a form to employees with the Gravity Forms shortcode attribute `allow="employees"` (or the attribute name from `GFEDF_RESTRICT_ATTR`). Optional `failure_redirect_url` redirects non-employees when the lookup completes.
+**Preferred:** In the Gravity Forms form editor, open **Form Settings**. Under **Bellevue College External Data Fields (Login Control)**:
 
-Employee restriction is read from Gravity Forms shortcodes in the current page or post content. It does not apply to forms embedded only via widgets, theme PHP, or the Gravity Forms block (blocks have no `allow` attribute). Cross-page submission of an employee form from a page without that shortcode is a known gap; a future form-settings change is planned to close it.
+1. Enable **Restrict to employees**.
+2. Optionally set **Failure redirect URL** (full `https://…` URL or a site-relative path like `/page/`). Same site, or any `bellevuecollege.edu` host; uses `wp_validate_redirect` (homepage fallback if rejected).
+
+The restriction travels with the form ID, so it applies wherever the form is embedded (shortcode, block, or otherwise). Non-employees are redirected when the college lookup completes, or blocked if no redirect URL is set. Editor / block-editor preview does not require a Data API record for the signed-in staff user.
+
+**Deprecated (dual-read):** The shortcode attribute `allow="employees"` (or `GFEDF_RESTRICT_ATTR`) and optional `failure_redirect_url` still work during migration. Using the shortcode logs a deprecation notice with the page URL and form ID(s). Prefer Form Settings for new forms and when updating existing ones.
+
+Shortcode-only restriction still only applies when that shortcode is present in the page content (not widgets/theme PHP alone). Once a form uses Form Settings, cross-page and block embeds are covered.
 
 Disable the Gravity Forms Partial Entries add-on on employee-restricted or `bc_*` forms. Partial saves can store data before this plugin's gate runs.
+
+##### Future to-do
+
+After every shortcode-restricted form has **Restrict to employees** enabled in Form Settings, remove shortcode-based authorization:
+
+1. Delete `classes/legacyShortcodeEmployeeRestriction.php`.
+2. Remove its `require_once` and call sites in `gravityforms-external-data-fields.php` so Form Settings alone authorize employee access.
 
 More detail: [Plugin Functionality wiki](https://github.com/BellevueCollege/gravityforms-external-data-fields/wiki/Plugin-Functionality).
