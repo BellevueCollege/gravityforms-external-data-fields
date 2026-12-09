@@ -28,7 +28,7 @@ define( 'GFEDF_DATA_API_CLIENT_KEY', 'your-client-key' );
 |---|---|---|
 | `GFEDF_RESTRICT_ATTR` | `allow` | Deprecated shortcode restriction attribute name (prefer Form Settings) |
 | `GFEDF_RESTRICT_FAIL_REDIRECT_ATTR` | `failure_redirect_url` | Deprecated shortcode attribute for redirect when restriction fails (prefer Form Settings) |
-| `GFEDF_DEFAULT_REDIRECT_URL` | `""` | Default redirect URL if none is set on the form or shortcode (same site, or any `bellevuecollege.edu` host/subdomain; uses `wp_safe_redirect`) |
+| `GFEDF_DEFAULT_REDIRECT_URL` | `""` | Default redirect URL if none is set on the form or shortcode (same site, or any `bellevuecollege.edu` host/subdomain; uses `wp_validate_redirect`, homepage fallback) |
 | `GFEDF_DATA_API_STUB_EMP` | `employee/%s` | Employee endpoint path stub |
 | `GFEDF_DATA_API_STUB_STU` | `student/%s` | Student endpoint path stub |
 | `GFEDF_DATA_API_STUB_AUTH` | `auth/login` | Auth/login endpoint path stub |
@@ -94,7 +94,7 @@ These fields are editable starting values. After submit, the plugin adds a Gravi
 **Preferred:** In the Gravity Forms form editor, open **Form Settings**. Under **Bellevue College External Data Fields (Login Control)**:
 
 1. Enable **Restrict to employees**.
-2. Optionally set **Failure redirect URL** (full `https://…` URL or a site-relative path like `/page/`). Same site, or any `bellevuecollege.edu` host; uses `wp_safe_redirect`.
+2. Optionally set **Failure redirect URL** (full `https://…` URL or a site-relative path like `/page/`). Same site, or any `bellevuecollege.edu` host; uses `wp_validate_redirect` (homepage fallback if rejected).
 
 The restriction travels with the form ID, so it applies wherever the form is embedded (shortcode, block, or otherwise). Non-employees are redirected when the college lookup completes, or blocked if no redirect URL is set. Editor / block-editor preview does not require a Data API record for the signed-in staff user.
 

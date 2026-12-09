@@ -139,8 +139,9 @@ class GFEDF {
     /**
      * Reject invalid Failure redirect URL values on form settings save.
      *
-     * Empty is allowed. Otherwise require http(s) via wp_http_validate_url, or a
-     * same-site path via wp_validate_redirect. Bare hosts need a scheme.
+     * Empty is allowed. Otherwise require a site-relative path, or an http(s) URL
+     * that wp_validate_redirect accepts (same site, or bellevuecollege.edu via
+     * allow_bellevue_redirect_host). Matches the failure-time redirect check.
      *
      * @param object $field Settings field object.
      * @param mixed  $value Posted field value.
@@ -148,16 +149,19 @@ class GFEDF {
      */
     function validate_failure_redirect_url_setting( $field, $value ) {
         $url = trim( (string) $value );
-        if ( $url === '' || wp_http_validate_url( $url ) ) {
+        if ( $url === '' ) {
             return;
         }
 
-        if ( str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' )
-            && wp_validate_redirect( $url, false ) !== false ) {
+        $is_site_relative = str_starts_with( $url, '/' ) && ! str_starts_with( $url, '//' );
+        if ( ! $is_site_relative && ! wp_http_validate_url( $url ) ) {
+            $field->set_error( 'Enter a full URL starting with http:// or https://, or a site-relative path starting with /.' );
             return;
         }
 
-        $field->set_error( 'Enter a full URL starting with http:// or https://, or a site-relative path starting with /.' );
+        if ( wp_validate_redirect( $url, false ) === false ) {
+            $field->set_error( 'URL must be on this site or a bellevuecollege.edu host.' );
+        }
     }
 
     /**
@@ -606,7 +610,7 @@ class GFEDF {
     }
 
     /**
-     * Allow bellevuecollege.edu and its subdomains for wp_safe_redirect.
+     * Allow bellevuecollege.edu and its subdomains for wp_validate_redirect.
      *
      * @param string[] $hosts Allowed hosts.
      * @param string   $host  Host being redirected to.
@@ -784,7 +788,8 @@ class GFEDF {
             && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
             $redirect_url = $this->get_page_failure_redirect_url( $content );
             if ( ! empty( $redirect_url ) ) {
-                wp_safe_redirect( $redirect_url );
+                // Rejected hosts fall back to the site homepage.
+                wp_redirect( wp_validate_redirect( $redirect_url, home_url( '/' ) ) );
                 exit;
             }
         }
