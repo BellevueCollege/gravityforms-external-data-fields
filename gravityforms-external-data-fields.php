@@ -456,10 +456,14 @@ class GFEDF {
         }
 
         // Reuse Gravity Forms validation styling for a familiar error presentation.
-        $message = wp_kses(
-            $this->get_external_data_error_message(),
-            array( 'a' => array( 'href' => true ) )
-        );
+        if ( $requires_employee_access && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
+            $message = 'This form is available to Bellevue College employees only.';
+        } else {
+            $message = wp_kses(
+                $this->get_external_data_error_message(),
+                array( 'a' => array( 'href' => true ) )
+            );
+        }
 
         return "<div class='validation_error alert alert-danger'>" . $message . '</div>';
     }
@@ -483,10 +487,14 @@ class GFEDF {
         // Standard Gravity Forms pattern: mark a field failed so the form-level error is shown.
         if ( ! empty( $form['fields'][0] ) ) {
             $form['fields'][0]->failed_validation  = true;
-            $form['fields'][0]->validation_message = wp_kses(
-                $this->get_external_data_error_message(),
-                array( 'a' => array( 'href' => true ) )
-            );
+            if ( $requires_employee_access && $this->externalDataStatus !== DataApi::STATUS_UNAVAILABLE ) {
+                $form['fields'][0]->validation_message = 'This form is available to Bellevue College employees only.';
+            } else {
+                $form['fields'][0]->validation_message = wp_kses(
+                    $this->get_external_data_error_message(),
+                    array( 'a' => array( 'href' => true ) )
+                );
+            }
         }
 
         $validation_result['form'] = $form;
@@ -612,6 +620,8 @@ class GFEDF {
             strlen( $student_only_domain ),
             true
         ) === 0;
+
+        //$is_student_only_account = true; // DEBUGGING ONLY -- forces student-only account
 
         // Always query students first; my.bellevuecollege.edu accounts are student-only.
         $this->studentdata = new StudentData( $username );
