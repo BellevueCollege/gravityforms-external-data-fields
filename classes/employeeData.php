@@ -1,8 +1,8 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-require_once( "dataApi.php" );
-require_once( "utilities.php" );
+require_once( __DIR__ . '/dataApi.php' );
+require_once( __DIR__ . '/utilities.php' );
 
 class EmployeeData {
 	//private $employeeSSN   = "";
@@ -59,13 +59,13 @@ class EmployeeData {
         }
 	}
 
-	// if SID is set, we determine that the username has an employee record
+	/**
+	 * Whether the username has an employee record with a non-empty EMPLID.
+	 *
+	 * @return bool
+	 */
 	public function is_employee() {
-		if ( isset( $this->sid ) ) {
-			return true;
-		} else {
-			return false;
-		}
+		return $this->sid !== null && trim( (string) $this->sid ) !== '';
 	}
 
 	/**
