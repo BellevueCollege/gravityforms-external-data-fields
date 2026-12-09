@@ -27,7 +27,7 @@ class GFEDF {
     protected $shortcode;
 
     /**
-     * Temporary shortcode-based employee restriction (see README future to-do).
+     * Temporary shortcode-based employee restriction (see README Migration path).
      *
      * @var GFEDF_Legacy_Shortcode_Employee_Restriction
      */
@@ -763,7 +763,7 @@ class GFEDF {
 
         $this->shortcode->get_shortcode_from_content( $content );
 
-        $this->legacyShortcodeEmployeeRestriction->apply_from_shortcodes( $this->shortcode );
+        $this->legacyShortcodeEmployeeRestriction->apply_from_content( $content );
         $this->requiresEmployeeAccess = $this->page_has_employee_only_form_setting( $content )
             || $this->legacyShortcodeEmployeeRestriction->page_requires_employee_access();
 

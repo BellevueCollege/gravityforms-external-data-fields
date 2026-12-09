@@ -2,9 +2,9 @@
 /**
  * Temporary shortcode-based employee restriction.
  *
- * Dual-read support while forms migrate to Form Settings. After every
- * shortcode-restricted form has the form setting enabled, delete this file
- * and unwire its call sites (see README future to-do).
+ * Dual-read support while forms migrate to Form Settings. Delete this file
+ * (and GFEDF_RESTRICT_ATTR / GFEDF_RESTRICT_FAIL_REDIRECT_ATTR) only after
+ * every shortcode-restricted form uses Form Settings — see README Migration path.
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -33,14 +33,24 @@ class GFEDF_Legacy_Shortcode_Employee_Restriction {
 	protected $failureRedirectUrl = '';
 
 	/**
-	 * Read employee restriction and failure redirect from parsed Gravity Forms shortcodes.
+	 * Scan post content for Gravity Forms shortcodes and apply employee restriction attributes.
 	 *
-	 * Call after GFEDF_Shortcode::get_shortcode_from_content().
+	 * @param string $content Post or page content.
+	 * @return void
+	 */
+	public function apply_from_content( $content ) {
+		$shortcode = new GFEDF_Shortcode();
+		$shortcode->get_shortcode_from_content( $content );
+		$this->apply_from_shortcodes( $shortcode );
+	}
+
+	/**
+	 * Read employee restriction and failure redirect from parsed Gravity Forms shortcodes.
 	 *
 	 * @param GFEDF_Shortcode $shortcode Shortcode helper with content already scanned.
 	 * @return void
 	 */
-	public function apply_from_shortcodes( GFEDF_Shortcode $shortcode ) {
+	protected function apply_from_shortcodes( GFEDF_Shortcode $shortcode ) {
 		$this->pageEmployeeOnlyFormIds = array();
 		$this->restrictsEveryForm = false;
 		$this->failureRedirectUrl = '';
