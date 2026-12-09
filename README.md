@@ -26,7 +26,7 @@ define( 'GFEDF_DATA_API_CLIENT_KEY', 'your-client-key' );
 
 | Constant | Default | Description |
 |---|---|---|
-| `GFEDF_DEFAULT_REDIRECT_URL` | `""` | Default redirect URL if none is set on the form (same site, or any `bellevuecollege.edu` host/subdomain; uses `wp_validate_redirect`, homepage fallback) |
+| `GFEDF_DEFAULT_REDIRECT_URL` | `""` | Fallback redirect URL when an employees-only form has no Failure redirect URL in Form Settings (same site, or any `bellevuecollege.edu` host/subdomain; uses `wp_validate_redirect`, homepage fallback) |
 | `GFEDF_DATA_API_STUB_EMP` | `employee/%s` | Employee endpoint path stub |
 | `GFEDF_DATA_API_STUB_STU` | `student/%s` | Student endpoint path stub |
 | `GFEDF_DATA_API_STUB_AUTH` | `auth/login` | Auth/login endpoint path stub |
@@ -92,16 +92,10 @@ These fields are editable starting values. After submit, the plugin adds a Gravi
 In the Gravity Forms form editor, open **Form Settings**. Under **Bellevue College External Data Fields (Login Control)**:
 
 1. Enable **Restrict to employees**.
-2. Optionally set **Failure redirect URL** (full `https://…` URL or a site-relative path like `/page/`). Same site, or any `bellevuecollege.edu` host; uses `wp_validate_redirect` (homepage fallback if rejected).
+2. Optionally set **Failure redirect URL** (full `https://…` URL or a site-relative path like `/page/`). Same site, or any `bellevuecollege.edu` host; uses `wp_validate_redirect` (homepage fallback if rejected). If empty, `GFEDF_DEFAULT_REDIRECT_URL` is used when set.
 
-The restriction travels with the form ID, so it applies wherever the form is embedded (shortcode, block, or otherwise). Non-employees are redirected when the college lookup completes, or blocked if no redirect URL is set. Editor / block-editor preview does not require a Data API record for the signed-in staff user.
 
-The shortcode attribute `allow="employees"` is no longer supported. Employee restriction must be set on the form.
 
 Disable the Gravity Forms Partial Entries add-on on employee-restricted or `bc_*` forms. Partial saves can store data before this plugin's gate runs.
-
-##### Remaining work
-
-Simplify how the plugin loads college data: today it looks at page content early to decide whether to call the Data API. Change that so data loads when Gravity Forms displays or fills the form, and drop helpers that only exist to find form IDs by parsing the page.
 
 More detail: [Plugin Functionality wiki](https://github.com/BellevueCollege/gravityforms-external-data-fields/wiki/Plugin-Functionality).
