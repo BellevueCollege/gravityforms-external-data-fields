@@ -4,7 +4,7 @@ Plugin Name: Gravity Forms External Data Fields
 Plugin URI: https://github.com/BellevueCollege/gravityforms-external-data-fields
 Description: Extend Gravity Forms with Bellevue College data api data
 Author: Bellevue College Integration Team
-Version: 3.0.1
+Version: 3.0.2
 Author URI: http://www.bellevuecollege.edu
 GitHub Plugin URI: bellevuecollege/gravityforms-external-data-fields
 */
@@ -175,6 +175,22 @@ class GFEDF {
     }
 
     /**
+     * Whether Gravity Forms requires the user to be logged in for this form.
+     *
+     * Prefers GFCommon::form_requires_login() so the gform_require_login filter applies.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return bool
+     */
+    protected function form_requires_login( $form ) {
+        if ( class_exists( 'GFCommon' ) && method_exists( 'GFCommon', 'form_requires_login' ) ) {
+            return (bool) GFCommon::form_requires_login( $form );
+        }
+
+        return ! empty( rgar( $form, 'requireLogin' ) );
+    }
+
+    /**
      * Whether any embedded form on the page has the employees-only form setting.
      *
      * @param string $content Post content.
@@ -187,7 +203,12 @@ class GFEDF {
 
         foreach ( $this->get_embedded_form_ids( $content ) as $form_id ) {
             $form = GFAPI::get_form( $form_id );
-            if ( ! empty( $form ) && ! is_wp_error( $form ) && $this->form_has_employees_only_setting( $form ) ) {
+            if (
+                ! empty( $form )
+                && ! is_wp_error( $form )
+                && $this->form_has_employees_only_setting( $form )
+                && $this->form_requires_login( $form )
+            ) {
                 return true;
             }
         }
@@ -361,6 +382,11 @@ class GFEDF {
         }
 
         foreach ( $fields as $field ) {
+            // Only check fields that are allowed to be populated dynamically
+            if ( empty( $field->allowsPrepopulate ) ) {
+                continue;
+            }
+
             if ( ! empty( $field->inputName ) && in_array( $field->inputName, $this->externalDataParameters, true ) ) {
                 $external_inputs[ (string) $field->id ] = $field->inputName;
             }
@@ -468,12 +494,17 @@ class GFEDF {
     /**
      * Whether this form restricts access to employees.
      *
+     * Only when Gravity Forms requires login (matches Form Settings help text).
      * Form setting first; shortcode allow="employees" remains as dual-read legacy.
      *
      * @param array $form Gravity Forms form object.
      * @return bool
      */
     protected function form_requires_employee_access( $form ) {
+        if ( ! $this->form_requires_login( $form ) ) {
+            return false;
+        }
+
         if ( $this->form_has_employees_only_setting( $form ) ) {
             return true;
         }
@@ -527,6 +558,11 @@ class GFEDF {
      */
     protected function should_block_external_data_form( $form, $requires_employee_access ) {
         if ( ! $requires_employee_access && ! $this->form_uses_external_data_fields( $form ) ) {
+            return false;
+        }
+
+        // bc_* identity enforcement only applies when the form requires login.
+        if ( ! $requires_employee_access && ! $this->form_requires_login( $form ) ) {
             return false;
         }
 
