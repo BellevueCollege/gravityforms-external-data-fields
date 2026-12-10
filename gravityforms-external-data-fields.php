@@ -361,6 +361,11 @@ class GFEDF {
         }
 
         foreach ( $fields as $field ) {
+            // Only check fields that are allowed to be populated dynamically
+            if ( empty( $field->allowsPrepopulate ) ) {
+                continue;
+            }
+
             if ( ! empty( $field->inputName ) && in_array( $field->inputName, $this->externalDataParameters, true ) ) {
                 $external_inputs[ (string) $field->id ] = $field->inputName;
             }
