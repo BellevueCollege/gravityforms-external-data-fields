@@ -203,7 +203,12 @@ class GFEDF {
 
         foreach ( $this->get_embedded_form_ids( $content ) as $form_id ) {
             $form = GFAPI::get_form( $form_id );
-            if ( ! empty( $form ) && ! is_wp_error( $form ) && $this->form_has_employees_only_setting( $form ) ) {
+            if (
+                ! empty( $form )
+                && ! is_wp_error( $form )
+                && $this->form_has_employees_only_setting( $form )
+                && $this->form_requires_login( $form )
+            ) {
                 return true;
             }
         }
@@ -489,12 +494,17 @@ class GFEDF {
     /**
      * Whether this form restricts access to employees.
      *
+     * Only when Gravity Forms requires login (matches Form Settings help text).
      * Form setting first; shortcode allow="employees" remains as dual-read legacy.
      *
      * @param array $form Gravity Forms form object.
      * @return bool
      */
     protected function form_requires_employee_access( $form ) {
+        if ( ! $this->form_requires_login( $form ) ) {
+            return false;
+        }
+
         if ( $this->form_has_employees_only_setting( $form ) ) {
             return true;
         }
