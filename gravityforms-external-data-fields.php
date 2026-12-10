@@ -175,6 +175,22 @@ class GFEDF {
     }
 
     /**
+     * Whether Gravity Forms requires the user to be logged in for this form.
+     *
+     * Prefers GFCommon::form_requires_login() so the gform_require_login filter applies.
+     *
+     * @param array $form Gravity Forms form object.
+     * @return bool
+     */
+    protected function form_requires_login( $form ) {
+        if ( class_exists( 'GFCommon' ) && method_exists( 'GFCommon', 'form_requires_login' ) ) {
+            return (bool) GFCommon::form_requires_login( $form );
+        }
+
+        return ! empty( rgar( $form, 'requireLogin' ) );
+    }
+
+    /**
      * Whether any embedded form on the page has the employees-only form setting.
      *
      * @param string $content Post content.
@@ -532,6 +548,11 @@ class GFEDF {
      */
     protected function should_block_external_data_form( $form, $requires_employee_access ) {
         if ( ! $requires_employee_access && ! $this->form_uses_external_data_fields( $form ) ) {
+            return false;
+        }
+
+        // bc_* identity enforcement only applies when the form requires login.
+        if ( ! $requires_employee_access && ! $this->form_requires_login( $form ) ) {
             return false;
         }
 
