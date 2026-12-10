@@ -10,27 +10,7 @@ defined( 'ABSPATH' ) || exit;
 class GFEDF_Config {
 
 	/**
-	 * Shortcode attribute name used for user-type restriction.
-	 *
-	 * @return string
-	 */
-	public static function get_restrict_attr() {
-		return defined( 'GFEDF_RESTRICT_ATTR' ) ? GFEDF_RESTRICT_ATTR : 'allow';
-	}
-
-	/**
-	 * Shortcode attribute name for redirect URL when restriction fails.
-	 *
-	 * @return string
-	 */
-	public static function get_restrict_fail_redirect_attr() {
-		return defined( 'GFEDF_RESTRICT_FAIL_REDIRECT_ATTR' )
-			? GFEDF_RESTRICT_FAIL_REDIRECT_ATTR
-			: 'failure_redirect_url';
-	}
-
-	/**
-	 * Default redirect URL when restriction fails and no shortcode URL is set.
+	 * Default redirect URL when restriction fails and no form setting URL is set.
 	 *
 	 * @return string
 	 */
